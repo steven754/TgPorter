@@ -1,0 +1,1292 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TG搬运工 · 频道媒体自动保存到 NAS</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232aabee'/%3E%3Cpath d='M52 14 14 30l13 5 4 12 6-8 10 6z' fill='%23fff'/%3E%3Cpath d='M20 44h24v10H20z' fill='%23f79009'/%3E%3C/svg%3E">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+:root{--blue:#2aabee;--blue-d:#1577b6;--ink:#1c2430;--mut:#8a94a6;--line:#e3e8f0;--bg:#eef1f6;--ok:#12b76a;--err:#f04438;--warn:#f79009}
+body{background:var(--bg);color:var(--ink);font-size:14px}
+button{cursor:pointer;font:inherit}
+a{color:var(--blue-d)}
+.app{display:flex;min-height:100vh}
+.side{width:212px;background:#fff;border-right:1px solid var(--line);padding:18px 12px;flex:none;position:sticky;top:0;height:100vh;overflow:auto}
+.logo{display:flex;gap:10px;align-items:center;padding:4px 8px 18px}
+.logo .ic{width:42px;height:42px;flex:none}
+.logo b{font-size:17px}.logo span{display:block;font-size:11px;color:var(--mut);font-weight:400;line-height:1.4}
+.nav a{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:9px;color:#3c4656;text-decoration:none;font-size:14px;margin-bottom:2px;white-space:nowrap}
+.nav a:hover{background:#f2f7fc}.nav a.on{background:#e8f4fd;color:var(--blue-d);font-weight:600}
+.nav svg{width:18px;height:18px;flex:none}
+.nav .bdg{margin-left:auto;background:var(--err);color:#fff;border-radius:9px;font-size:11px;padding:0 7px;line-height:18px}
+.side .conn{margin-top:18px;padding:10px 12px;background:#f6f9fc;border-radius:10px;font-size:12px;color:#667085;line-height:1.7}
+.main{flex:1;padding:22px 26px;min-width:0;max-width:1440px}
+h1{font-size:20px;margin-bottom:4px}.sub{color:var(--mut);font-size:13px;margin-bottom:18px;line-height:1.6}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:16px}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}
+.card .t{font-size:12px;color:var(--mut);margin-bottom:8px}
+.card .v{font-size:24px;font-weight:700;word-break:break-all}.card .d{font-size:12px;color:#667085;margin-top:6px;line-height:1.6;word-break:break-all}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px;flex:none}
+.dot.off{background:#cfd6e1}.dot.warn{background:var(--warn)}.dot.err{background:var(--err)}
+.panel{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:16px;min-width:0}
+.panel h2{font-size:15px;margin-bottom:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.panel h2 .more{margin-left:auto;font-size:12px;color:var(--blue-d);font-weight:400;cursor:pointer;background:none;border:none}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.grid2>.panel{margin-bottom:16px}
+.task{display:flex;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid #f0f3f8;flex-wrap:wrap}
+.task:last-child{border-bottom:none}
+.thumb{width:64px;height:40px;border-radius:8px;background:linear-gradient(135deg,#344054,#667085);color:#fff;display:flex;align-items:center;justify-content:center;font-size:16px;flex:none;overflow:hidden}
+.thumb.img{background:linear-gradient(135deg,#7a5af8,#b692f6)}.thumb.aud{background:linear-gradient(135deg,#12b76a,#32d583)}
+.thumb.doc{background:linear-gradient(135deg,#f79009,#fdb022)}
+.tinfo{flex:1;min-width:160px}.tinfo b{font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tinfo span{font-size:12px;color:var(--mut)}
+.bar{height:6px;background:#eaeef4;border-radius:3px;margin-top:7px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--blue);border-radius:3px;transition:width .4s}
+.bar i.done{background:var(--ok)}.bar i.fail{background:var(--err)}.bar i.pause{background:var(--warn)}
+.pct{font-size:13px;font-weight:600;width:150px;text-align:right;flex:none}
+.pct span{display:block;font-size:11px;color:var(--mut);font-weight:400}
+.btn{border:1px solid #d5dce6;background:#fff;border-radius:8px;padding:6px 13px;font-size:12px;color:#3c4656}
+.btn:hover{border-color:var(--blue);color:var(--blue-d)}
+.btn.pri{background:var(--blue);border-color:var(--blue);color:#fff}.btn.pri:hover{background:#1d96d6;color:#fff}
+.btn.danger{color:#b42318}.btn.danger:hover{border-color:var(--err);color:#b42318}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.lg{padding:9px 20px;font-size:13px;border-radius:9px}
+.tag{font-size:11px;padding:2px 8px;border-radius:9px;background:#e8f4fd;color:var(--blue-d);white-space:nowrap}
+.tag.g{background:#e6f7ef;color:#067647}.tag.r{background:#fdecea;color:#b42318}.tag.y{background:#fff4e0;color:#b54708}.tag.gr{background:#eef1f6;color:#667085}
+.tblwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:700px}
+th{text-align:left;color:var(--mut);font-weight:500;font-size:12px;padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:11px 6px;border-bottom:1px solid #f0f3f8;vertical-align:middle}
+.sw{width:38px;height:22px;border-radius:11px;background:var(--blue);position:relative;display:inline-block;vertical-align:middle;border:none;flex:none;transition:background .2s}
+.sw:after{content:"";position:absolute;right:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:all .2s}
+.sw.off{background:#cfd6e1}.sw.off:after{right:auto;left:3px}
+.field{margin-bottom:14px}.field label{font-size:13px;font-weight:600;display:block;margin-bottom:6px}
+.field .hint{font-size:12px;color:var(--mut);margin-top:5px;line-height:1.6}
+input[type=text],input[type=password],input[type=number],input[type=tel],input[type=email],input[type=url],select,textarea{width:100%;border:1px solid #d5dce6;border-radius:9px;padding:9px 12px;font-size:13px;background:#fff;color:var(--ink)}
+textarea{resize:vertical;min-height:64px}
+input:focus,select:focus,textarea:focus{outline:2px solid #b9e2fa;border-color:var(--blue)}
+input[type=range]{width:100%;accent-color:var(--blue)}
+.steps{display:flex;margin-bottom:20px}
+.step{flex:1;text-align:center;font-size:12px;color:var(--mut);position:relative;padding-top:28px;line-height:1.5}
+.step:before{content:attr(data-n);position:absolute;top:0;left:50%;transform:translateX(-50%);width:21px;height:21px;border-radius:50%;background:#d5dce6;color:#fff;line-height:21px;font-size:11px}
+.step.on{color:var(--blue-d);font-weight:600}.step.on:before{background:var(--blue)}
+.step.done{color:#067647}.step.done:before{content:"✓";background:var(--ok)}
+.guide{background:#f6fbff;border:1px solid #cfe9fa;border-radius:12px;padding:16px;font-size:13px;line-height:1.95;margin-bottom:16px}
+.guide code{background:#e8f4fd;padding:1px 7px;border-radius:5px;color:var(--blue-d);word-break:break-all}
+.guide ol{margin-left:20px}
+.warnbox{background:#fffaeb;border:1px solid #fedf89;border-radius:12px;padding:14px 16px;font-size:13px;line-height:1.8;margin-bottom:16px;color:#7a4a00}
+.errbox{background:#fef3f2;border:1px solid #fecdca;border-radius:12px;padding:14px 16px;font-size:13px;line-height:1.8;margin-bottom:16px;color:#7a271a}
+.okbox{background:#ecfdf3;border:1px solid #a6f4c5;border-radius:12px;padding:14px 16px;font-size:13px;line-height:1.8;margin-bottom:16px;color:#054f31}
+.media{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+.mitem{min-width:0;cursor:pointer}
+.mitem .th{height:96px;border-radius:10px;background:linear-gradient(135deg,#344054,#98a2b3);display:flex;align-items:center;justify-content:center;color:#fff;font-size:22px;overflow:hidden;position:relative}
+.mitem .th img{width:100%;height:100%;object-fit:cover}
+.mitem p{font-size:12px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mitem span{font-size:11px;color:var(--mut)}
+.mitem .acts{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.tabs{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+.tab{padding:6px 14px;border-radius:16px;background:#fff;border:1px solid #d5dce6;font-size:13px;color:#3c4656}
+.tab.on{background:var(--blue);color:#fff;border-color:var(--blue)}
+.row{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #f0f3f8;font-size:13px;flex-wrap:wrap}
+.row:last-child{border-bottom:none}.row .grow{flex:1;min-width:150px}.row .grow span{display:block;font-size:12px;color:var(--mut);margin-top:2px;line-height:1.6;word-break:break-all}
+.page{display:none}.page.on{display:block}
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:13px;margin:0 14px 8px 0;cursor:pointer}
+.chk input{width:16px;height:16px;accent-color:var(--blue)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.chip{border:1px solid #cfe9fa;background:#f6fbff;color:var(--blue-d);border-radius:14px;padding:3px 11px;font-size:12px}
+.chan{border:1px solid var(--line);border-radius:12px;padding:13px 15px;margin-bottom:10px}
+.chan .head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.chan .head .grow{flex:1;min-width:140px}.chan .head .grow span{display:block;font-size:12px;color:var(--mut);margin-top:2px}
+.chan .body{display:none;margin-top:14px;border-top:1px dashed var(--line);padding-top:14px}
+.chan.open .body{display:block}
+.evrow{display:flex;gap:4px;flex-wrap:wrap;align-items:center;font-size:12px;color:#667085;margin-top:4px}
+.searchbar{display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.searchbar input,.searchbar select{width:auto;flex:1;min-width:160px}
+.empty{text-align:center;color:var(--mut);padding:34px 12px;font-size:13px;line-height:1.8}
+.logbox{background:#101828;color:#d0d5dd;border-radius:10px;padding:14px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.9;max-height:380px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+.logbox .lv-error{color:#fda29b}.logbox .lv-warn{color:#fec84b}.logbox .lv-info{color:#a6f4c5}.logbox .lv-debug{color:#98a2b3}
+#toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(80px);background:#101828;color:#fff;padding:11px 20px;border-radius:10px;font-size:13px;z-index:99;transition:transform .3s;max-width:92vw;text-align:center;box-shadow:0 8px 24px rgba(16,24,40,.3)}
+#toast.show{transform:translateX(-50%) translateY(0)}
+.modal{position:fixed;inset:0;background:rgba(16,24,40,.55);display:none;align-items:center;justify-content:center;z-index:90;padding:16px}
+.modal.on{display:flex}
+.modal .box{background:#fff;border-radius:16px;padding:22px;max-width:640px;width:100%;max-height:92vh;overflow:auto}
+.modal .box.wide{max-width:880px}
+.modal h3{font-size:16px;margin-bottom:12px}
+.modal video,.modal img.preview{width:100%;max-height:62vh;border-radius:10px;background:#000}
+.mfoot{display:flex;gap:10px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:8px 14px;font-size:13px;line-height:1.7}
+.kv dt{color:var(--mut)}.kv dd{word-break:break-all}
+.flood{background:#fffaeb;border:1px solid #fedf89;border-left:5px solid #f79009;border-radius:12px;padding:14px 16px;margin-bottom:16px}
+.flood .row1{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.flood .ttl{font-weight:700;color:#b54708;font-size:15px}
+.flood .cd{margin-left:auto;font-size:22px;font-weight:800;color:#b42318;font-variant-numeric:tabular-nums;white-space:nowrap}
+.flood .cd small{font-size:12px;font-weight:600;color:#b54708}
+.flood .desc{color:#7a4a00;font-size:13px;margin-top:6px;line-height:1.7}
+.flood .fbar{height:8px;background:#fde9c8;border-radius:4px;margin-top:10px;overflow:hidden}
+.flood .fbar i{display:block;height:100%;background:linear-gradient(90deg,#f79009,#f04438);border-radius:4px;transition:width 1s linear}
+.flood .meta{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;color:#b54708;margin-top:6px}
+.recovered{background:#ecfdf3;border:1px solid #a6f4c5;border-left:5px solid #12b76a;border-radius:12px;padding:12px 16px;margin-bottom:16px;color:#054f31;font-size:13px}
+@media(max-width:900px){.cards{grid-template-columns:1fr 1fr}.media{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:700px){
+ .app{flex-direction:column}
+ .side{width:100%;padding:12px;border-right:none;border-bottom:1px solid var(--line);position:static;height:auto}
+ .logo{padding-bottom:10px}
+ .nav{display:flex;overflow-x:auto;gap:4px;-webkit-overflow-scrolling:touch;padding-bottom:2px}
+ .nav a{flex:none;padding:8px 12px}.nav .bdg{margin-left:2px}
+ .side .conn{display:none}
+ .main{padding:16px 14px}
+ .grid2{grid-template-columns:1fr}
+ .pct{width:auto;text-align:left}
+ .thumb{width:48px;height:34px}
+ .kv{grid-template-columns:110px 1fr}
+ .panel{padding:15px}
+ .flood .cd{margin-left:0;font-size:26px}
+}
+</style></head><body>
+<div class="app">
+<aside class="side">
+ <div class="logo">
+  <svg class="ic" viewBox="0 0 64 64" aria-label="TG搬运工"><rect width="64" height="64" rx="14" fill="#2aabee"/><path d="M52 13 13 29.5l13.5 5.2L30.8 47l6.2-8.6L47.5 45z" fill="#fff"/><path d="M26.5 34.7 52 13 37 38.4z" fill="#b9e2fa"/><path d="M17 47h30v9a2 2 0 0 1-2 2H19a2 2 0 0 1-2-2z" fill="#f79009"/><path d="M17 47h30v4H17z" fill="#dc6803"/><path d="M32 49.5v4m0 0-2.2-2.2M32 53.5l2.2-2.2" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>
+  <div><b>TG搬运工</b><span>频道媒体自动保存到 NAS</span></div>
+ </div>
+ <nav class="nav" id="nav">
+  <a href="#overview" data-p="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 11 12 4l9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>总览</a>
+  <a href="#tasks" data-p="tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 21h16"/></svg>下载任务<span class="bdg" id="navTaskBadge" style="display:none">0</span></a>
+  <a href="#sources" data-p="sources"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.6" fill="currentColor"/></svg>来源频道</a>
+  <a href="#library" data-p="library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m5 19 5-5 3 3 3-3 3 3"/></svg>媒体库</a>
+  <a href="#wizard" data-p="wizard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="m15 9-2 6-4-2z"/></svg>配置向导</a>
+  <a href="#settings" data-p="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg>设置</a>
+  <a href="#logs" data-p="logs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>日志</a>
+ </nav>
+ <div class="conn" id="connBox"><span class="dot off"></span>实时连接：连接中…</div>
+</aside>
+<main class="main" id="main"></main>
+</div>
+<div id="toast"></div>
+<div class="modal" id="modal"><div class="box" id="modalBox"></div></div>
+<script>
+"use strict";
+/* TG搬运工 前端：单文件，相对路径 api/ 调用（网关入口无尾斜杠，禁止写死 /api） */
+var DEMO = /[?&]demo=1/.test(location.search);
+var state = {page:"overview", overview:null, tasks:[], taskTab:"active", taskQ:"", srcQ:"", sources:[], library:null, libSource:"", libType:"", settings:null, logs:[], logLevel:"all", logCat:"all", wizardStep:1, configured:null, sseOk:false, selected:{}, flood:null, floodRecoveredUntil:0};
+function $(s,r){return (r||document).querySelector(s)}
+function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function fmtSize(n){if(n==null||n===""||isNaN(n))return "—";n=+n;if(n<1024)return n+" B";var u=["KB","MB","GB","TB"],i=-1;do{n/=1024;i++}while(n>=1024&&i<3);return (n>=100?n.toFixed(0):n.toFixed(1))+" "+u[i]}
+function fmtSpeed(n){return n?fmtSize(n)+"/s":"—"}
+function fmtEta(s){if(s==null||isNaN(s)||s<0)return "—";s=Math.round(s);if(s<60)return s+" 秒";if(s<3600)return Math.floor(s/60)+" 分 "+(s%60)+" 秒";return Math.floor(s/3600)+" 小时 "+Math.floor(s%3600/60)+" 分"}
+function fmtTime(t){if(!t)return "—";var d=new Date(t);if(isNaN(d))return String(t);var p=function(x){return (x<10?"0":"")+x};return p(d.getMonth()+1)+"-"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes())}
+function pctOf(t){if(t.percent!=null)return Math.max(0,Math.min(100,+t.percent));if(t.totalBytes>0)return Math.max(0,Math.min(100,t.downloadedBytes/t.totalBytes*100));return 0}
+function toast(msg){var el=$("#toast");el.textContent=msg;el.classList.add("show");clearTimeout(el._t);el._t=setTimeout(function(){el.classList.remove("show")},3200)}
+function showModal(html,wide){var b=$("#modalBox");b.className="box"+(wide?" wide":"");b.innerHTML=html;$("#modal").classList.add("on")}
+function closeModal(){$("#modal").classList.remove("on");$("#modalBox").innerHTML=""}
+$("#modal").addEventListener("click",function(e){if(e.target===this)closeModal()});
+function confirmBox(title,body,okText,onOk,danger){
+  showModal("<h3>"+esc(title)+"</h3><p style='font-size:13px;line-height:1.8;color:#3c4656'>"+body+"</p>"+
+  "<div class='mfoot'><button class='btn lg' id='cfCancel'>取消</button><button class='btn lg "+(danger?"danger":"pri")+"' id='cfOk'>"+esc(okText)+"</button></div>");
+  $("#cfCancel").onclick=closeModal;
+  $("#cfOk").onclick=function(){closeModal();onOk()};
+}
+function errBox(msg,retryFn){
+  return "<div class='errbox'><b>加载失败：</b>"+esc(msg)+"<br>请确认应用后端正在运行后重试。"+
+  (retryFn?" <button class='btn' style='margin-left:8px' onclick='"+retryFn+"()'>重试</button>":"")+"</div>";
+}
+function api(path,opts){
+  opts=opts||{};
+  if(DEMO)return demoApi(path,opts);
+  var init={method:opts.method||"GET",headers:{"Content-Type":"application/json"}};
+  if(opts.body!==undefined)init.body=JSON.stringify(opts.body);
+  return fetch("api/"+path,init).then(function(r){
+    return r.text().then(function(txt){
+      var data=null;try{data=txt?JSON.parse(txt):null}catch(e){}
+      if(!r.ok){var m=(data&&(data.error||data.message))||((txt&&txt.length<200&&txt.charAt(0)!=="<")?txt:"后端接口返回 HTTP "+r.status);throw new Error(m)}
+      return data;
+    });
+  }).catch(function(e){throw new Error(e&&e.message?e.message:"网络请求失败")});
+}
+function act(promise,okMsg,after){
+  return promise.then(function(r){if(okMsg)toast(okMsg);if(after)after(r);return r})
+    .catch(function(e){toast("操作失败："+e.message);throw e});
+}
+
+/* ---------- 演示数据（仅 ?demo=1 时使用，用于截图自查；正式运行走真实 API） ---------- */
+var demoState=null;
+function demoData(){
+  if(demoState)return demoState;
+  var now=Date.now();
+  demoState={
+    overview:{configured:true,userAccount:{loggedIn:true,name:"Mary",username:"@mary",sessionOk:true},
+      bot:{loggedIn:true,username:"@fn_tg_saver_bot"},proxy:{enabled:true,type:"http",ok:true},
+      today:{count:23,bytes:8.6e9,failed:1},sources:{total:5,enabled:5,disabled:0},
+      storage:{usedBytes:412e9,freeBytes:1.9e12,path:"/vol3/1000/4T/video/tg"},
+      concurrency:{active:3,limit:16},totalSpeed:86e6,
+      notifications:[
+        {id:1,type:"download",title:"来源频道 A 新增 3 个视频已保存",time:now-36e5,read:false,channel:"已推送企业微信"},
+        {id:2,type:"warn",title:"存储空间剩余低于 2 TB",time:now-6*36e5,read:false},
+        {id:3,type:"system",title:"用户账号会话续期成功",time:now-30*36e5,read:true}]},
+    tasks:[
+      {id:"t1",fileName:"69.mp4",source:"来源频道 A",type:"video",status:"downloading",totalBytes:1.4e9,downloadedBytes:952e6,speed:42e6,etaSeconds:11},
+      {id:"t2",fileName:"73 (2).mp4",source:"来源频道 B",type:"video",status:"downloading",totalBytes:856e6,downloadedBytes:291e6,speed:38e6,etaSeconds:15},
+      {id:"t3",fileName:"photo_2026-12-30.jpg",source:"来源频道 C",type:"image",status:"downloading",totalBytes:4.2e6,downloadedBytes:3.8e6,speed:6e6,etaSeconds:1},
+      {id:"t4",fileName:"102.mp4",source:"来源频道 E",type:"video",status:"queued",totalBytes:620e6,downloadedBytes:0},
+      {id:"t5",fileName:"103.mp4",source:"来源频道 A",type:"video",status:"paused",totalBytes:980e6,downloadedBytes:400e6},
+      {id:"t6",fileName:"8.21 (1)_2026-11-16.mp4",source:"来源频道 B",type:"video",status:"failed",totalBytes:910e6,downloadedBytes:410e6,error:"网络中断，断点已保留"},
+      {id:"t7",fileName:"67.mp4",source:"来源频道 A",type:"video",status:"completed",totalBytes:266e6,downloadedBytes:266e6,finishedAt:now-12*6e4},
+      {id:"t8",fileName:"1 (1).mp4",source:"来源频道 D",type:"video",status:"completed",totalBytes:1.1e9,downloadedBytes:1.1e9,finishedAt:now-38*6e4},
+      {id:"t9",fileName:"55.mp4",source:"来源频道 A",type:"video",status:"skipped",totalBytes:0,downloadedBytes:0,finishedAt:now-3*36e5,error:"去重库命中，已跳过"}],
+    sources:[
+      {id:"s1",name:"来源频道 A",kind:"频道",enabled:true,saveDir:"/vol3/1000/4T/video/tg/来源频道 A",types:["video","image"],maxFileMB:0,todayCount:9,link:"https://t.me/example_a"},
+      {id:"s2",name:"来源频道 B",kind:"频道",enabled:true,saveDir:"/vol3/1000/4T/video/tg/来源频道 B",types:["video"],maxFileMB:0,todayCount:6,link:"https://t.me/example_b"},
+      {id:"s3",name:"来源频道 C",kind:"群组",enabled:true,saveDir:"/vol3/1000/4T/video/tg/来源频道 C",types:["image","file"],maxFileMB:500,todayCount:18,link:"https://t.me/example_c"},
+      {id:"s4",name:"来源频道 D",kind:"频道",enabled:true,saveDir:"/vol3/1000/4T/video/tg/来源频道 D",types:["video","image","audio","file"],maxFileMB:0,todayCount:2,link:"https://t.me/example_d"},
+      {id:"s5",name:"来源频道 E",kind:"频道",enabled:false,saveDir:"/vol3/1000/4T/video/tg/来源频道 E",types:["video"],maxFileMB:2048,todayCount:0,link:"https://t.me/example_e"}],
+    library:{totalBytes:412e9,items:[
+      {id:"m1",fileName:"67.mp4",source:"来源频道 A",type:"video",sizeBytes:266e6,modifiedAt:now-12*6e4,path:"来源频道 A/视频/67.mp4"},
+      {id:"m2",fileName:"66.mp4",source:"来源频道 A",type:"video",sizeBytes:1.2e9,modifiedAt:now-26*36e5,path:"来源频道 A/视频/66.mp4"},
+      {id:"m3",fileName:"65.mp4",source:"来源频道 A",type:"video",sizeBytes:940e6,modifiedAt:now-30*36e5,path:"来源频道 A/视频/65.mp4"},
+      {id:"m4",fileName:"64.mp4",source:"来源频道 A",type:"video",sizeBytes:512e6,modifiedAt:now-50*36e5,path:"来源频道 A/视频/64.mp4"},
+      {id:"m5",fileName:"63.mp4",source:"来源频道 A",type:"video",sizeBytes:1.4e9,modifiedAt:now-74*36e5,path:"来源频道 A/视频/63.mp4"},
+      {id:"m6",fileName:"album_42.jpg",source:"来源频道 C",type:"image",sizeBytes:4.2e6,modifiedAt:now-2*36e5,path:"来源频道 C/图片/album_42.jpg"},
+      {id:"m7",fileName:"album_41.jpg",source:"来源频道 C",type:"image",sizeBytes:3.8e6,modifiedAt:now-3*36e5,path:"来源频道 C/图片/album_41.jpg"},
+      {id:"m8",fileName:"album_40.jpg",source:"来源频道 C",type:"image",sizeBytes:5.1e6,modifiedAt:now-5*36e5,path:"来源频道 C/图片/album_40.jpg"},
+      {id:"m9",fileName:"album_39.jpg",source:"来源频道 C",type:"image",sizeBytes:2.9e6,modifiedAt:now-28*36e5,path:"来源频道 C/图片/album_39.jpg"},
+      {id:"m10",fileName:"album_38.jpg",source:"来源频道 C",type:"image",sizeBytes:4.6e6,modifiedAt:now-32*36e5,path:"来源频道 C/图片/album_38.jpg"}]},
+    settings:{maxConcurrent:16,groupBySource:true,groupByType:true,skipDuplicate:true,
+      fileNameTemplate:"{原名}",maxFileMB:0,resumeScanLimit:0,saveDir:"/vol3/1000/4T/video/tg",
+      apiIdMasked:"8••••••",apiHashMasked:"••••••••••••",botTokenMasked:"123456:••••••••",botUsername:"@fn_tg_saver_bot",
+      proxy:{enabled:true,type:"http",host:"192.168.31.6",port:7891,username:"",passwordMasked:""},
+      whitelist:["@mary"],notifyUser:"@mary",
+      notify:{internal:{enabled:true,events:{completed:true,failed:true,sessionExpired:true}},
+        wecom:{enabled:true,webhookMasked:"https://qyapi.weixin.qq.com/••••",events:{completed:true,failed:true,sessionExpired:true}},
+        dingtalk:{enabled:false,events:{}},feishu:{enabled:false,events:{}},webhook:{enabled:false,events:{}},
+        email:{enabled:false,events:{}},bark:{enabled:false,events:{}},serverchan:{enabled:false,events:{}},
+        pushplus:{enabled:false,events:{}},ntfy:{enabled:false,events:{}},
+        tgbot:{enabled:true,events:{completed:true,failed:true,sessionExpired:false}}}},
+    logs:[
+      {time:now-36e5,level:"info",category:"download",message:"来源频道 A 新增 3 个视频，开始下载"},
+      {time:now-48*6e4,level:"info",category:"download",message:"67.mp4 完成 266 MB"},
+      {time:now-80*6e4,level:"error",category:"download",message:"8.21 (1).mp4 网络中断，断点保留"},
+      {time:now-6*36e5,level:"warn",category:"system",message:"存储剩余 1.9 TB"},
+      {time:now-30*36e5,level:"info",category:"system",message:"用户账号会话续期成功"}]
+  };
+  return demoState;
+}
+function demoApi(path,opts){
+  var d=demoData(),m=opts.method||"GET";
+  return new Promise(function(res,rej){setTimeout(function(){
+    try{
+      if(path==="overview")return res(JSON.parse(JSON.stringify(d.overview)));
+      if(path.indexOf("tasks")===0){
+        if(m==="GET")return res({tasks:JSON.parse(JSON.stringify(d.tasks))});
+        var parts=path.split("/"),id=parts[1],action=parts[2];
+        d.tasks.forEach(function(t){if(t.id!==id)return;
+          if(action==="pause")t.status="paused";if(action==="resume")t.status="downloading";
+          if(action==="retry"){t.status="downloading";t.error=""}if(action==="cancel")t.status="cancelled";
+          if(action==="priority")t.priority=true;});
+        return res({ok:true});
+      }
+      if(path.indexOf("sources")===0){
+        if(m==="GET")return res({sources:JSON.parse(JSON.stringify(d.sources))});
+        if(m==="POST"&&path==="sources"){var b=opts.body||{};d.sources.push({id:"s"+Date.now(),name:b.link||"新来源",kind:"频道",enabled:true,saveDir:b.saveDir||"",types:b.types||["video","image"],maxFileMB:b.maxFileMB||0,todayCount:0,link:b.link});return res({ok:true})}
+        var sp=path.split("/");d.sources.forEach(function(s){if(s.id===sp[1])Object.assign(s,opts.body||{})});
+        return res({ok:true});
+      }
+      if(path.indexOf("library")===0){
+        if(m==="DELETE"){var id2=(opts.body||{}).id;d.library.items=d.library.items.filter(function(i){return i.id!==id2});return res({ok:true,recycled:true})}
+        return res(JSON.parse(JSON.stringify(d.library)));
+      }
+      if(path==="settings"){if(m==="GET")return res(JSON.parse(JSON.stringify(d.settings)));Object.assign(d.settings,opts.body||{});return res({ok:true})}
+      if(path.indexOf("notify/test")===0)return res({ok:true,message:"测试通知已发送"});
+      if(path.indexOf("notify/read")===0){d.overview.notifications.forEach(function(n){n.read=true});return res({ok:true})}
+      if(path.indexOf("logs")===0)return res({logs:JSON.parse(JSON.stringify(d.logs))});
+      if(path.indexOf("wizard/bot-token")===0)return res({ok:true,username:"@fn_tg_saver_bot"});
+      if(path.indexOf("wizard/proxy-test")===0)return res({ok:true,latencyMs:86,message:"代理连通"});
+      if(path.indexOf("wizard/login/send-code")===0)return res({ok:true,message:"验证码已发送到 Telegram 客户端"});
+      if(path.indexOf("wizard/login/verify")===0)return res({ok:true,needPassword:false,username:"@mary"});
+      if(path.indexOf("wizard/")===0)return res({ok:true});
+      return res({ok:true});
+    }catch(e){rej(e)}
+  },60)});
+}
+
+/* ---------- 通用渲染 ---------- */
+var TYPE_LABEL={video:"视频",image:"图片",audio:"音频",file:"文件",document:"文件"};
+var STATUS_LABEL={downloading:"下载中",queued:"排队",paused:"已暂停",completed:"完成",failed:"失败",skipped:"已去重跳过",cancelled:"已取消"};
+function thumbHtml(type){
+  if(type==="image")return "<div class='thumb img'>🖼</div>";
+  if(type==="audio")return "<div class='thumb aud'>♪</div>";
+  if(type==="file"||type==="document")return "<div class='thumb doc'>▤</div>";
+  return "<div class='thumb'>▶</div>";
+}
+var SRC_KIND={bot:["Bot转发","y"],channel:["频道同步",""],discussion:["讨论群","g"]};
+function srcKindTag(t){var k=SRC_KIND[t.source_kind]||SRC_KIND.channel;return "<span class='tag "+k[1]+"'>"+k[0]+"</span>"}
+function sortTasks(list){
+  var rank={downloading:0,paused:1,queued:2,failed:3,completed:4,skipped:5};
+  return list.slice().sort(function(a,b){
+    var ra=rank[a.status]!=null?rank[a.status]:6,rb=rank[b.status]!=null?rank[b.status]:6;
+    if(ra!==rb)return ra-rb;
+    if(a.status==="downloading"){var ds=(+b.speed||0)-(+a.speed||0);if(ds)return ds;return pctOf(b)-pctOf(a)}
+    return 0;
+  });
+}
+function taskRow(t,withActions){
+  var p=pctOf(t),barCls=t.status==="completed"?"done":t.status==="failed"?"fail":t.status==="paused"?"pause":"";
+  var meta=srcKindTag(t)+" "+esc(t.source||"")+" · "+(TYPE_LABEL[t.type]||esc(t.type||""))+" · "+fmtSize(t.downloadedBytes)+" / "+fmtSize(t.totalBytes);
+  if(t.error)meta+=" · "+esc(t.error);
+  var right="";
+  if(t.status==="downloading")right="<div class='pct'>"+p.toFixed(0)+"%<span>"+fmtSpeed(t.speed)+" · 剩 "+fmtEta(t.etaSeconds)+"</span></div>";
+  else if(t.status==="queued")right="<div class='pct'>"+(p>0?p.toFixed(0)+"%":"排队")+"<span>"+(p>0?"已下 "+fmtSize(t.downloadedBytes)+" · ":"")+"等待并发空位</span></div>";
+  else if(t.status==="failed")right="<div class='pct' style='color:#b42318'>失败<span>"+p.toFixed(0)+"% · 断点保留</span></div>";
+  else if(t.status==="paused")right="<div class='pct'>已暂停<span>"+p.toFixed(0)+"%</span></div>";
+  else right="<div class='pct'>"+(STATUS_LABEL[t.status]||esc(t.status))+"<span>"+fmtTime(t.finishedAt)+"</span></div>";
+  var acts="";
+  if(withActions){
+    if(t.status==="downloading")acts+="<button class='btn' onclick=\"taskAction('"+t.id+"','pause')\">暂停</button>";
+    if(t.status==="paused")acts+="<button class='btn pri' onclick=\"taskAction('"+t.id+"','resume')\">继续</button>";
+    if(t.status==="queued")acts+="<button class='btn' onclick=\"taskAction('"+t.id+"','priority')\">优先</button>";
+    if(t.status==="failed")acts+="<button class='btn pri' onclick=\"taskAction('"+t.id+"','retry')\">断点重试</button>";
+    if(["downloading","queued","paused"].indexOf(t.status)>=0)acts+="<button class='btn danger' onclick=\"taskAction('"+t.id+"','cancel')\">取消</button>";
+  }
+  var chk=withActions?"<input type='checkbox' class='taskchk' "+(state.selected[t.id]?"checked":"")+" onchange=\"toggleSel('"+t.id+"',this.checked)\" style='width:18px;height:18px;flex:none'>":"";
+  return "<div class='task' data-task='"+esc(t.id)+"'>"+chk+thumbHtml(t.type)+
+    "<div class='tinfo'><b title='"+esc(t.fileName)+"'>"+esc(t.fileName)+"</b><span>"+meta+"</span>"+
+    "<div class='bar'><i class='"+barCls+"' style='width:"+p+"%'></i></div></div>"+right+acts+"</div>";
+}
+function taskAction(id,action){
+  var label={pause:"已暂停",resume:"已继续",cancel:"已取消",priority:"已设为优先",retry:"已开始重试"}[action];
+  var run=function(){act(api("tasks/"+encodeURIComponent(id)+"/"+action,{method:"POST",body:{}}),label,function(){refreshTasks();if(state.page==="overview")loadOverview()})};
+  if(action==="cancel")confirmBox("取消下载","确定取消这个任务吗？已下载的部分将保留，可之后重新下载。","取消任务",run,true);
+  else run();
+}
+function syncTaskChkAll(){
+  var el=$("#selCount");if(el)el.textContent=Object.keys(state.selected).length;
+  var all=$("#taskChkAll");if(!all)return;
+  var ids=state.taskListIds||[];
+  var n=ids.filter(function(id){return state.selected[id]}).length;
+  all.checked=ids.length>0&&n===ids.length;
+  all.indeterminate=n>0&&n<ids.length;
+}
+function toggleSel(id,on){if(on)state.selected[id]=1;else delete state.selected[id];syncTaskChkAll()}
+function selectAllTasks(ids,on){ids.forEach(function(id){if(on)state.selected[id]=1;else delete state.selected[id]});renderTasks()}
+function batchAction(action){
+  var ids=Object.keys(state.selected).map(Number);
+  if(!ids.length){toast("先勾选任务");return}
+  var label={pause:"批量暂停",start:"批量开始",cancel:"批量取消",retry:"批量重试"}[action];
+  var run=function(){api("tasks/batch",{method:"POST",body:{action:action,ids:ids}}).then(function(r){
+    toast(label+"：成功 "+r.succeeded+" 个"+(r.failed?"，失败 "+r.failed+" 个":""));
+    state.selected={};refreshTasks(true);
+  }).catch(function(e){toast("操作失败："+e.message)})};
+  if(action==="cancel")confirmBox("批量取消","确定取消选中的 "+ids.length+" 个任务吗？取消即丢弃（已下载部分保留，可之后重新下载）。","取消任务",run,true);
+  else run();
+}
+function updateBadge(){
+  var n=state.tasks.filter(function(t){return t.status==="downloading"||t.status==="queued"}).length;
+  var b=$("#navTaskBadge");b.textContent=n;b.style.display=n?"":"none";
+}
+
+
+/* ---------- Telegram 限流倒计时 ---------- */
+function fmtClock(sec){var d=new Date(sec*1000),p=function(x){return (x<10?"0":"")+x};return p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds())}
+function fmtRemain(sec){sec=Math.max(0,Math.ceil(sec));if(sec<60)return sec+" 秒";if(sec<3600)return Math.floor(sec/60)+" 分 "+(sec%60)+" 秒";return Math.floor(sec/3600)+" 小时 "+Math.floor(sec%3600/60)+" 分 "+(sec%60)+" 秒"}
+function updateFlood(b){
+  if(b&&b.flood_wait&&b.flood_until){
+    var since=b.flood_since||(state.flood&&state.flood.until===b.flood_until?state.flood.since:Math.floor(Date.now()/1000));
+    state.flood={since:since,until:b.flood_until};state.floodRecoveredUntil=0;
+  }else if(state.flood&&Date.now()/1000>=state.flood.until){
+    state.flood=null;state.floodRecoveredUntil=Date.now()+8000;
+  }else if(!b||!b.flood_wait){ if(state.flood&&Date.now()/1000<state.flood.until){/* keep local countdown */} }
+  tickFlood();
+}
+function floodBarHtml(){return "<div id='floodBar'></div>"}
+function tickFlood(){
+  var el=document.getElementById("floodBar"),now=Date.now()/1000;
+  if(state.flood&&now>=state.flood.until){state.flood=null;state.floodRecoveredUntil=Date.now()+8000;
+    if(state.page==="overview")loadOverview();else if(state.page==="tasks")refreshTasks(true);}
+  var acct=document.getElementById("floodAcct");
+  if(state.flood){
+    var remain=state.flood.until-now,total=Math.max(1,state.flood.until-state.flood.since);
+    var done=Math.max(0,Math.min(100,(now-state.flood.since)/total*100));
+    if(el)el.innerHTML="<div class='flood'><div class='row1'><span class='ttl'>⏳ Telegram 限流中（FLOOD_WAIT）</span>"+
+      "<span class='cd'><small>还剩</small> "+fmtRemain(remain)+"</span></div>"+
+      "<div class='desc'>全部下载已暂停，排队任务原地等待，不计失败、不烧重试次数。倒计时到点自动恢复下载。</div>"+
+      "<div class='fbar'><i style='width:"+done.toFixed(1)+"%'></i></div>"+
+      "<div class='meta'><span>限流开始 "+fmtClock(state.flood.since)+"</span><span>预计恢复 "+fmtClock(state.flood.until)+"</span></div></div>";
+    if(acct)acct.textContent="Telegram 限流中，还剩 "+fmtRemain(remain);
+  }else{
+    if(el)el.innerHTML=(Date.now()<state.floodRecoveredUntil)?"<div class='recovered'>✓ <b>限流已恢复</b>，下载已自动继续。</div>":"";
+    if(acct&&acct.textContent.indexOf("限流中")>=0)acct.textContent="会话正常 · 下载连接正常";
+  }
+}
+setInterval(tickFlood,1000);
+
+/* ---------- 总览 ---------- */
+function loadOverview(){
+  $("#main").innerHTML="<h1>总览</h1><p class='sub'>加载中…</p>";
+  api("overview").then(function(o){
+    state.overview=o;
+    if(o&&o.configured===false){go("wizard");toast("尚未完成配置，先走首次配置向导");return}
+    return api("tasks").then(function(tr){state.tasks=(tr&&tr.tasks)||tr||[];updateBadge();renderOverview(o)})
+      .catch(function(){renderOverview(o)});
+  }).catch(function(e){
+    $("#main").innerHTML="<h1>总览</h1><p class='sub'>双账号状态 · 今日下载 · 监听来源 · 存储</p>"+errBox(e.message,"loadOverview")+
+    "<div class='panel'><p style='line-height:1.9;font-size:13px'>如果这是首次打开、还没有配置账号，请先进入 <a href='#wizard'>配置向导</a> 完成 API 申请、Bot 创建与账号登录。</p></div>";
+  });
+}
+function acctStateText(a,loggedText){
+  if(a.loggedIn)return loggedText;
+  var st=a.state||"disconnected";
+  var base={connecting:"连接中…",reconnecting:"连接断开，正在重连",unauthorized:"会话已失效，请重新登录",error:"连接出错",disconnected:"未连接",waiting_code:"等待验证码",waiting_password:"等待两步验证密码"}[st]||st;
+  if(a.reconnectAttempt)base+="（第 "+a.reconnectAttempt+" 次重试）";
+  if(a.nextRetryAt)base+="，下次重试 "+new Date(a.nextRetryAt*1000).toLocaleTimeString();
+  if(a.error)base+="："+a.error;
+  else if(a.hasSession&&(st==="connecting"||st==="reconnecting"))base+="（已保存会话，恢复后自动登录）";
+  return base;
+}
+function renderOverview(o){
+  var ua=o.userAccount||{},bot=o.bot||{},today=o.today||{},src=o.sources||{},st=o.storage||{},cc=o.concurrency||{};
+  var active=sortTasks(state.tasks.filter(function(t){return t.status==="downloading"}));
+  var recent=state.tasks.filter(function(t){return ["completed","failed"].indexOf(t.status)>=0}).slice(0,5);
+  var notifs=o.notifications||[];
+  var unread=notifs.filter(function(n){return !n.read}).length;
+  var sub=(ua.loggedIn&&bot.loggedIn?"双账号在线":(ua.state==="reconnecting"||bot.state==="reconnecting"||ua.state==="connecting"||bot.state==="connecting"?"账号连接中/重连中":"账号未完全登录"))+"，正在监听 "+(src.enabled!=null?src.enabled:(src.total||0))+" 个来源 · 同时下载 "+(cc.active!=null?cc.active:active.length)+" / "+(cc.limit||"—")+(o.totalSpeed?" · 总速度 "+fmtSpeed(o.totalSpeed):"");
+  updateFlood(ua.breaker);
+  var html="<h1>总览</h1><p class='sub'>"+esc(sub)+"</p>"+floodBarHtml()+"<div class='cards'>"+
+   "<div class='card'><div class='t'>账号状态</div><div class='v' style='font-size:15px;line-height:1.9'>"+
+     "<span class='dot"+(ua.loggedIn?"":" err")+"'></span>用户账号 "+esc(acctStateText(ua,"已登录 "+(ua.username||ua.name||"")))+"<br>"+
+     "<span class='dot"+(bot.loggedIn?"":" err")+"'></span>Bot "+esc(acctStateText(bot,"已连接 "+(bot.username||"")))+"</div>"+
+     "<div class='d'>"+(ua.sessionOk===false?"<span style='color:#b42318'>"+(ua.breaker&&ua.breaker.flood_wait?("<span id='floodAcct'>Telegram 限流中</span>"):(ua.breaker&&ua.breaker.suspended?"重新登录中，下载队列已暂停，登录后自动继续":(ua.breaker&&ua.breaker.breaker_open?("下载已熔断暂停，"+(ua.breaker.retry_after_seconds||"")+" 秒后自动重试"+(ua.breaker.last_conn_error?"（"+esc(ua.breaker.last_conn_error)+"）":"")):(!ua.loggedIn?"账号恢复连接后下载自动继续，排队任务不会失败":"下载连接异常，正在自动重试"))))+"</span>":"<span id='floodAcct'>会话正常 · 下载连接正常</span>")+
+     (o.proxy&&o.proxy.enabled?" · 代理 "+esc(o.proxy.type||"")+(o.proxy.ok===false?" <span style='color:#b42318'>不通</span>":" 已连接"):" · 未使用代理")+"</div></div>"+
+   "<div class='card'><div class='t'>今日下载</div><div class='v'>"+(today.count||0)+" 个</div><div class='d'>共 "+fmtSize(today.bytes)+" · 失败 "+(today.failed||0)+" 个</div></div>"+
+   "<div class='card'><div class='t'>监听来源</div><div class='v'>"+(src.total||0)+" 个频道</div><div class='d'>已启用 "+(src.enabled||0)+" · 停用 "+(src.disabled||0)+"</div></div>"+
+   "<div class='card'><div class='t'>存储占用</div><div class='v'>"+fmtSize(st.usedBytes)+"</div><div class='d'>"+esc(st.path||"")+(st.freeBytes!=null?" · 剩余 "+fmtSize(st.freeBytes):"")+"</div></div></div>";
+  html+="<div class='panel'><h2>正在下载<button class='more' onclick=\"go('tasks')\">查看全部任务 ›</button></h2>"+
+    (active.length?active.map(function(t){return taskRow(t,false)}).join(""):"<div class='empty'>当前没有正在下载的任务<br>监听到新媒体后会自动开始</div>")+"</div>";
+  html+="<div class='grid2'><div class='panel'><h2>最近完成</h2>"+
+    (recent.length?recent.map(function(t){
+      var tag=t.status==="completed"?"<span class='tag g'>完成</span>":"<span class='tag r'>失败</span>";
+      return "<div class='row'>"+tag+"<div class='grow'>"+esc(t.fileName)+"<span>"+esc(t.source||"")+" · "+fmtSize(t.totalBytes)+" · "+fmtTime(t.finishedAt)+(t.error?" · "+esc(t.error):"")+"</span></div>"+
+      (t.status==="failed"?"<button class='btn' onclick=\"taskAction('"+t.id+"','retry')\">重试</button>":"")+"</div>";
+    }).join(""):"<div class='empty'>暂无完成记录</div>")+"</div>";
+  html+="<div class='panel' id='notifPanel'><h2>通知中心<span id='notifUnread'>"+(unread?" <span class='tag r'>"+unread+" 条未读</span>":"")+"</span>"+
+    "<button class='more' onclick='markAllRead()'>全部已读</button></h2>"+
+    "<div id='notifList'>"+notifListHtml(notifs)+"</div></div></div>";
+  $("#main").innerHTML=html;tickFlood();
+}
+function notifListHtml(notifs){
+  if(!notifs||!notifs.length)return "<div class='empty'>暂无通知</div>";
+  return notifs.slice(0,8).map(function(n){
+    var cls=n.type==="warn"?"y":n.type==="error"||n.type==="failed"?"r":n.type==="system"?"g":"";
+    var lab={download:"下载",warn:"提醒",system:"系统",failed:"失败",error:"错误",completed:"完成"}[n.type]||"通知";
+    return "<div class='row'><span class='tag "+cls+"'>"+lab+"</span><div class='grow'>"+esc(n.title||n.message||"")+
+    "<span>"+fmtTime(n.time||n.createdAt)+(n.channel?" · "+esc(n.channel):"")+(n.read?"":" · 未读")+"</span></div></div>";
+  }).join("");
+}
+/* 新通知静默刷新通知中心（不弹窗、不整页重载） */
+function refreshNotifications(){
+  if(state.page!=="overview")return;
+  api("overview").then(function(o){
+    if(state.page!=="overview"||!o)return;
+    state.overview=o;
+    var notifs=o.notifications||[],unread=notifs.filter(function(n){return !n.read}).length;
+    var list=$("#notifList"),tag=$("#notifUnread");
+    if(list)list.innerHTML=notifListHtml(notifs);
+    if(tag)tag.innerHTML=unread?" <span class='tag r'>"+unread+" 条未读</span>":"";
+  }).catch(function(){});
+}
+/* 全部已读：只更新通知列表与未读数，不整页重载、不闪烁、保滚动 */
+function markAllRead(){
+  api("notify/read-all",{method:"POST",body:{}}).then(function(){
+    var notifs=(state.overview&&state.overview.notifications)||[];
+    notifs.forEach(function(n){n.read=true});
+    var list=$("#notifList"),tag=$("#notifUnread");
+    if(list)list.innerHTML=notifListHtml(notifs);
+    if(tag)tag.innerHTML="";
+    toast("已全部标为已读");
+  }).catch(function(e){toast("操作失败："+e.message)});
+}
+
+/* ---------- 下载任务 ---------- */
+function loadTasks(){
+  $("#main").innerHTML="<h1>下载任务</h1><p class='sub'>加载中…</p>";
+  refreshTasks(true);
+}
+function refreshTasks(render){
+  return api("tasks").then(function(tr){
+    state.tasks=(tr&&tr.tasks)||tr||[];updateBadge();if(tr&&tr.health)updateFlood(tr.health);
+    if(state.page==="tasks")renderTasks();
+  }).catch(function(e){
+    if(state.page==="tasks")$("#main").innerHTML="<h1>下载任务</h1><p class='sub'>进行中 / 排队 / 已完成 / 失败 / 历史</p>"+errBox(e.message,"loadTasks");
+  });
+}
+function renderTasks(){
+  var tabs=[["active","进行中"],["queued","排队"],["completed","已完成"],["failed","失败"],["history","全部历史"]];
+  var speed=state.tasks.filter(function(t){return t.status==="downloading"}).reduce(function(s,t){return s+(+t.speed||0)},0);
+  var q=state.taskQ.toLowerCase();
+  function inTab(t,tab){
+    if(tab==="active")return t.status==="downloading"||t.status==="paused";
+    if(tab==="queued")return t.status==="queued";
+    if(tab==="completed")return t.status==="completed";
+    if(tab==="failed")return t.status==="failed";
+    return true;
+  }
+  function inQuery(t){return !q||((t.fileName||"")+" "+(t.source||"")).toLowerCase().indexOf(q)>=0}
+  // Tab counts apply only the search query. Source-kind filter row was
+  // removed in 0.1.22 (UI clutter); per-row Bot转发/频道同步/讨论群
+  // tags (srcKindTag) are kept.
+  var counts={active:0,queued:0,completed:0,failed:0,history:0};
+  state.tasks.forEach(function(t){
+    if(!inQuery(t))return;
+    counts.history++;
+    if(t.status==="downloading"||t.status==="paused")counts.active++;
+    if(t.status==="queued")counts.queued++;
+    if(t.status==="completed")counts.completed++;
+    if(t.status==="failed")counts.failed++;
+  });
+  var list=sortTasks(state.tasks.filter(function(t){
+    return inTab(t,state.taskTab)&&inQuery(t);
+  }));
+  var gActive=state.tasks.filter(function(t){return t.status==="downloading"||t.status==="paused"}).length;
+  var gQueued=state.tasks.filter(function(t){return t.status==="queued"}).length;
+  var html="<h1>下载任务</h1><p class='sub'>进行中 "+gActive+" · 排队 "+gQueued+" · 总速度 "+fmtSpeed(speed)+"（同时下载数可在设置中调整）</p>";
+  html+=floodBarHtml();
+  html+="<div class='tabs'>"+tabs.map(function(tb){
+    return "<button class='tab"+(state.taskTab===tb[0]?" on":"")+"' onclick=\"state.taskTab='"+tb[0]+"';renderTasks()\">"+tb[1]+(counts[tb[0]]?" "+counts[tb[0]]:"")+"</button>";
+  }).join("")+"</div>";
+  html+="<div class='searchbar'><input type='text' id='taskSearch' placeholder='搜索文件名 / 来源频道…' value='"+esc(state.taskQ)+"' oninput='state.taskQ=this.value;renderTasksKeepFocus()'>"+
+        "<button class='btn' onclick='refreshTasks(true)'>刷新</button></div>";
+  var listIds=list.map(function(t){return t.id});
+  state.taskListIds=listIds;
+  var selInList=listIds.filter(function(id){return state.selected[id]}).length;
+  var allSel=listIds.length>0&&selInList===listIds.length;
+  html+="<div class='searchbar' style='flex-wrap:wrap;gap:8px;align-items:center'>"+
+    "<label style='display:flex;align-items:center;gap:6px;font-size:13px'><input type='checkbox' id='taskChkAll' "+(allSel?"checked":"")+" style='width:18px;height:18px' onchange=\"selectAllTasks(["+listIds.join(",")+"],this.checked)\" title='再点一次取消全选'>全选本页</label>"+
+    "<span style='font-size:13px'>已选 <b id='selCount'>"+Object.keys(state.selected).length+"</b> 个</span>"+
+    "<button class='btn pri' onclick=\"batchAction('start')\">批量开始</button>"+
+    "<button class='btn' onclick=\"batchAction('pause')\">批量暂停</button>"+
+    "<button class='btn' onclick=\"batchAction('retry')\">批量重试失败</button>"+
+    "<button class='btn danger' onclick=\"batchAction('cancel')\">批量取消</button></div>";
+  if(state.taskTab==="history"||state.taskTab==="completed"){
+    html+="<div class='panel'><div class='tblwrap'><table><tr><th></th><th>文件</th><th>来源</th><th>类型</th><th>大小</th><th>完成时间</th><th>状态</th><th></th></tr>"+
+      (list.length?list.map(function(t){
+        var cls=t.status==="completed"?"g":t.status==="failed"?"r":t.status==="skipped"?"gr":"y";
+        return "<tr><td><input type='checkbox' class='taskchk' "+(state.selected[t.id]?"checked":"")+" onchange=\"toggleSel('"+t.id+"',this.checked)\" style='width:18px;height:18px'></td><td>"+esc(t.fileName)+(t.error?"<br><span style='color:#8a94a6;font-size:12px'>"+esc(t.error)+"</span>":"")+"</td><td>"+srcKindTag(t)+" "+esc(t.source||"")+"</td><td>"+(TYPE_LABEL[t.type]||esc(t.type||""))+"</td><td>"+fmtSize(t.totalBytes)+"</td><td>"+fmtTime(t.finishedAt)+"</td><td><span class='tag "+cls+"'>"+(STATUS_LABEL[t.status]||esc(t.status))+"</span></td>"+
+        "<td>"+(t.status==="failed"?"<button class='btn pri' onclick=\"taskAction('"+t.id+"','retry')\">断点重试</button>":"")+"</td></tr>";
+      }).join(""):"<tr><td colspan='8'><div class='empty'>没有符合条件的记录</div></td></tr>")+"</table></div></div>";
+  }else{
+    html+="<div class='panel'>"+(list.length?list.map(function(t){return taskRow(t,true)}).join(""):"<div class='empty'>这一栏暂时没有任务</div>")+"</div>";
+  }
+  $("#main").innerHTML=html;tickFlood();syncTaskChkAll();
+}
+function renderTasksKeepFocus(){
+  var v=state.taskQ;renderTasks();
+  var el=$("#taskSearch");if(el){el.focus();el.setSelectionRange(v.length,v.length)}
+}
+
+/* ---------- 来源频道 ---------- */
+function typesText(types){
+  if(!types||!types.length)return "全部";
+  if(types.length>=4)return "全部";
+  return types.map(function(t){return TYPE_LABEL[t]||t}).join("、");
+}
+var KIND_CLS={channel:"",supergroup:"y",group:"gr",discussion:"g",user:"gr"};
+function kindTag(code,label){return "<span class='tag "+(KIND_CLS[code]||"gr")+"'>"+esc(label||"频道")+"</span>"}
+function loadSources(){
+  $("#main").innerHTML="<h1>来源频道</h1><p class='sub'>加载中…</p>";
+  api("sources").then(function(r){
+    state.sources=(r&&r.sources)||r||[];renderSources();
+  }).catch(function(e){
+    $("#main").innerHTML="<h1>来源频道</h1><p class='sub'>监听频道/群的新媒体自动下载</p>"+errBox(e.message,"loadSources");
+  });
+}
+function renderSources(){
+  var q=(state.srcQ||"").toLowerCase();
+  var kf=state.srcKind||"all";
+  var list=state.sources.filter(function(s){
+    if(kf==="withdisc"){if(!s.has_discussion)return false}
+    else if(kf!=="all"&&(s.kind_code||"channel")!==kf)return false;
+    return !q||((s.name||"")+" "+(s.link||"")+" "+(s.kind||"")+(s.has_discussion?" 评论区 讨论群":"")).toLowerCase().indexOf(q)>=0});
+  var html="<h1>来源频道</h1><p class='sub'>监听频道/群的新媒体自动下载 · 共 "+state.sources.length+" 个来源"+(q?" · 搜索到 "+list.length+" 个":"")+"</p>";
+  html+="<div class='panel' style='margin-bottom:14px'><p style='margin:0;display:flex;gap:10px;flex-wrap:wrap;align-items:center'>"+
+   "<button class='btn pri lg' onclick='syncMyChannels()'>同步我的频道</button>"+
+   "<button class='btn lg' onclick='addSource()'>＋ 添加来源（粘贴频道链接）</button>"+
+   "<button class='btn danger lg' id='srcBatchDel' onclick='batchRemoveSources()'>批量移除所选</button>"+
+   "<span id='srcSelCount' style='font-size:12px;color:#8a94a6'>已选 0 个</span>"+
+   "<span style='font-size:12px;color:#8a94a6'>也可以把任意消息转发给 Bot，自动识别来源并加入监听</span></p></div>";
+  html+="<div class='searchbar'><input type='text' id='srcSearch' placeholder='搜索来源名称 / 链接…' value='"+esc(state.srcQ||"")+"' oninput='state.srcQ=this.value;renderSourcesKeepFocus()'></div>";
+  var kcnt={all:state.sources.length,withdisc:0};
+  state.sources.forEach(function(x){var c=x.kind_code||"channel";kcnt[c]=(kcnt[c]||0)+1;if(x.has_discussion)kcnt.withdisc++});
+  html+="<p style='margin:0 0 12px;display:flex;gap:8px;flex-wrap:wrap'>"+[["all","全部"],["channel","频道"],["supergroup","超级群组"],["group","群组"],["discussion","讨论群"],["withdisc","含评论区"]].map(function(k){
+    return "<button class='btn"+(kf===k[0]?" pri":"")+"' title='再点一次取消筛选' onclick=\"state.srcKind=((state.srcKind||'all')==='"+k[0]+"'?'all':'"+k[0]+"');renderSources()\">"+k[1]+" "+(kcnt[k[0]]||0)+"</button>"}).join("")+"</p>";
+  html+="<div class='panel'><div class='tblwrap'><table><tr><th><input type='checkbox' id='srcChkAll' onchange='srcPickAll(this.checked)' style='width:18px;height:18px' aria-label='全选来源'></th><th>来源</th><th>保存目录</th><th>类型过滤</th><th>大小上限</th><th>今日新增</th><th>启用</th><th>操作</th></tr>"+
+   (list.length?list.map(function(s){
+     return "<tr><td><input type='checkbox' class='src-chk' value='"+s.id+"' onchange='srcSelUpd()' style='width:18px;height:18px'></td><td><b>"+esc(s.name)+"</b> "+kindTag(s.kind_code,s.kind)+(s.has_discussion?" <span class='tag "+(s.listenDiscussion===false?"gr":"g")+"'>"+(s.listenDiscussion===false?"评论区未监听":"含评论区")+"</span>":"")+"<br><span style='color:#8a94a6;font-size:12px'>"+(s.enabled?"监听中":"已停用")+(s.discussion_of?" · 「"+esc(s.discussion_of)+"」的讨论群":"")+(s.link?" · "+esc(s.link):"")+"</span></td>"+
+     "<td style='word-break:break-all'>"+esc(s.saveDir||"（默认目录）")+"</td><td>"+typesText(s.types)+"</td>"+
+     "<td>"+(s.maxFileMB>0?fmtSize(s.maxFileMB*1048576):"不限")+"</td><td>"+(s.todayCount||0)+" 个</td>"+
+     "<td><button class='sw"+(s.enabled?"":" off")+"' aria-label='启用开关' onclick=\"toggleSource('"+s.id+"',"+(!s.enabled)+")\"></button></td>"+
+     "<td style='white-space:nowrap'><button class='btn' onclick=\"editSource('"+s.id+"')\">设置</button> "+
+     "<button class='btn' onclick=\"rescanSource('"+s.id+"')\">回扫</button> "+
+     "<button class='btn danger' onclick=\"removeSource('"+s.id+"')\">移除</button></td></tr>";
+   }).join(""):"<tr><td colspan='8'><div class='empty'>"+(state.sources.length?"没有符合筛选的来源":"还没有来源，点击上方「同步我的频道」勾选添加，或把消息转发给 Bot 自动识别")+"</div></td></tr>")+
+   "</table></div></div>";
+  $("#main").innerHTML=html;
+}
+function renderSourcesKeepFocus(){
+  var v=state.srcQ;renderSources();
+  var el=$("#srcSearch");if(el){el.focus();el.setSelectionRange(v.length,v.length)}
+}
+function srcPickAll(on){$$(".src-chk").forEach(function(c){c.checked=on});srcSelUpd()}
+function srcSelUpd(){
+  var n=$$(".src-chk").filter(function(c){return c.checked}).length;
+  var el=$("#srcSelCount");if(el)el.textContent="已选 "+n+" 个";
+  var all=$("#srcChkAll");var vis=$$(".src-chk").length;if(all){all.checked=vis>0&&n===vis;all.indeterminate=n>0&&n<vis}
+}
+function batchRemoveSources(){
+  var ids=$$(".src-chk").filter(function(c){return c.checked}).map(function(c){return +c.value});
+  if(!ids.length){toast("请先勾选要移除的来源");return}
+  confirmBox("批量移除来源","确定移除选中的 "+ids.length+" 个来源吗？移除后不再监听，已下载的文件不会被删除。","批量移除",function(){
+    act(api("sources/batch-delete",{method:"POST",body:{ids:ids}}),"",function(r){
+      toast("已移除 "+((r&&r.deleted)||0)+" 个来源");loadSources();
+    });
+  },true);
+}
+function syncMyChannels(){
+  syncKindF="all";
+  showModal("<h3>同步我的频道</h3><p style='font-size:13px;color:#3c4656'>正在拉取你账号已加入的频道/群组…</p>");
+  api("sources/sync-preview").then(function(r){
+    var items=(r&&r.items)||[];
+    var missing=items.filter(function(x){return !x.listened});
+    var rows=items.map(function(x){
+      var meta=(x.members>0?x.members+" 成员":"")+(x.username?(x.members>0?" · ":"")+"@"+esc(x.username):"")+(x.discussion_of?" · 「"+esc(x.discussion_of)+"」的讨论群":"");
+      var badge=kindTag(x.kind_code,x.kind);
+      var dq=esc(((x.name||"")+" @"+(x.username||"")+" "+(x.kind||"")).toLowerCase());
+      if(x.listened)return "<label class='chk sync-row' data-kind='"+esc(x.kind_code||"channel")+"' data-q='"+dq+"' style='display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid #eef1f6;opacity:.55'><input type='checkbox' disabled checked><span><b>"+esc(x.name)+"</b> "+badge+" <span style='color:#1a9e54;font-size:12px'>已监听</span><br><span style='color:#8a94a6;font-size:12px'>"+meta+"</span></span></label>";
+      return "<label class='chk sync-row' data-kind='"+esc(x.kind_code||"channel")+"' data-q='"+dq+"' style='display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid #eef1f6'><input type='checkbox' class='sync-pick' value='"+x.chat_id+"'><span><b>"+esc(x.name)+"</b> "+badge+"<br><span style='color:#8a94a6;font-size:12px'>"+meta+"</span></span></label>";
+    }).join("");
+    showModal("<h3>同步我的频道</h3><p style='font-size:13px;color:#3c4656'>账号共加入 "+(r.total||items.length)+" 个频道/群组，其中未监听 "+missing.length+" 个。勾选要添加监听的：</p>"+
+     "<div class='searchbar' style='margin:10px 0'><input type='text' id='syncSearch' placeholder='搜索频道名称 / @用户名…' oninput='syncFilter()'></div>"+
+     "<p id='syncKinds' style='margin:0 0 10px;display:flex;gap:8px;flex-wrap:wrap'>"+[["all","全部",items.length],["channel","频道"],["supergroup","超级群组"],["group","群组"],["discussion","讨论群"]].map(function(k){
+       var n=k[2]!=null?k[2]:items.filter(function(x){return (x.kind_code||"channel")===k[0]}).length;
+       return "<button class='btn sync-kind"+(k[0]==="all"?" pri":"")+"' data-k='"+k[0]+"' onclick=\"syncKind('"+k[0]+"')\">"+k[1]+" "+n+"</button>"}).join("")+"</p>"+
+     "<p style='margin:10px 0;display:flex;gap:10px;flex-wrap:wrap'><button class='btn' onclick='syncPickAll(true)'>全选未监听</button><button class='btn' onclick='syncPickAll(false)'>取消全选</button><span id='syncCount' style='font-size:12px;color:#8a94a6;align-self:center'></span></p>"+
+     "<div style='max-height:52vh;overflow:auto'>"+(rows||"<div class='empty'>没有找到频道/群组</div>")+"</div>"+
+     "<div class='mfoot'><button class='btn lg' onclick='closeModal()'>取消</button><button class='btn pri lg' id='syncAddOk'>添加所选并监听</button></div>",true);
+    $$(".sync-pick").forEach(function(c){c.onchange=syncCountUpd});syncCountUpd();
+    $("#syncAddOk").onclick=function(){
+      var ids=$$(".sync-pick").filter(function(c){return c.checked}).map(function(c){return +c.value});
+      if(!ids.length){toast("请先勾选要添加的频道");return}
+      act(api("sources/sync-add",{method:"POST",body:{chat_ids:ids}}),"",function(r2){
+        closeModal();toast("已添加 "+((r2&&r2.added)||0)+" 个来源并开始监听");loadSources();
+      });
+    };
+  }).catch(function(e){
+    showModal("<h3>同步我的频道</h3><p style='font-size:13px;color:#c0392b'>拉取失败："+esc(e.message)+"</p><div class='mfoot'><button class='btn lg' onclick='closeModal()'>关闭</button></div>");
+  });
+}
+function syncPickAll(on){$$(".sync-row").forEach(function(r){if(r.style.display!=="none"){var c=r.querySelector(".sync-pick");if(c)c.checked=on}});syncCountUpd()}
+var syncKindF="all";
+function syncKind(k){syncKindF=(syncKindF===k?"all":k);$$(".sync-kind").forEach(function(b){b.classList.toggle("pri",b.getAttribute("data-k")===syncKindF)});syncFilter()}
+function syncFilter(){var el=$("#syncSearch");var q=((el&&el.value)||"").toLowerCase();$$(".sync-row").forEach(function(r){
+  var okK=syncKindF==="all"||r.getAttribute("data-kind")===syncKindF;
+  var okQ=!q||(r.getAttribute("data-q")||"").indexOf(q)>=0;
+  r.style.display=(okK&&okQ)?"":"none"})}
+
+function syncCountUpd(){var el=$("#syncCount");if(el)el.textContent="已选 "+$$(".sync-pick").filter(function(c){return c.checked}).length+" 个"}
+function toggleSource(id,enabled){
+  act(api("sources/"+encodeURIComponent(id),{method:"PUT",body:{enabled:enabled}}),enabled?"已启用监听":"已停用监听",loadSources);
+}
+function rescanSource(id){
+  confirmBox("历史回扫","将按该来源的回扫设置重新扫描历史消息，已下载的会被去重库自动跳过，不会重复下载。","开始回扫",function(){
+    act(api("sources/"+encodeURIComponent(id)+"/rescan",{method:"POST",body:{}}),"已开始回扫，进度见下载任务");
+  });
+}
+function removeSource(id){
+  var s=state.sources.filter(function(x){return x.id===id})[0]||{};
+  confirmBox("移除来源","确定移除「"+esc(s.name||id)+"」吗？已下载的文件不会被删除。","移除",function(){
+    act(api("sources/"+encodeURIComponent(id),{method:"DELETE"}),"已移除来源",loadSources);
+  },true);
+}
+function sourceFormHtml(s){
+  s=s||{types:["video","image"],maxFileMB:0,rescan:"new"};
+  var ty=function(v){return "<label class='chk'><input type='checkbox' class='src-type' value='"+v+"'"+((s.types||[]).indexOf(v)>=0?" checked":"")+">"+TYPE_LABEL[v]+"</label>"};
+  return (s.id?"":"<div class='field'><label>频道 / 群链接</label><input type='text' id='srcLink' placeholder='https://t.me/频道名 或 @频道名 或邀请链接'><div class='hint'>也可以把消息转发给 Bot 自动识别来源</div></div>")+
+   "<div class='field'><label>保存目录（按来源）</label><div style='display:flex;gap:8px'><input type='text' id='srcDir' style='flex:1' value='"+esc(s.saveDir||"")+"' placeholder='留空使用默认保存目录 / 来源名'>"+
+   "<button class='btn' onclick=\"pickDir('srcDir')\">从 NAS 选择</button></div><div class='hint'>可手动输入或从已授权目录选择；按类型分组时会在其下再分视频/图片等子目录</div></div>"+
+   "<div class='field'><label class='chk'><input type='checkbox' id='srcDisc'"+(s.listenDiscussion===false?"":" checked")+"> 同时监听评论区 / 讨论群</label><div class='hint'>频道绑定的讨论群（评论区）里的图片视频也下载，归到该来源目录"+(s.discussionTitle?"（已识别讨论群："+esc(s.discussionTitle)+"）":"")+"</div></div>"+
+   "<div class='field'><label>下载类型过滤</label><div>"+ty("video")+ty("image")+ty("audio")+ty("file")+"</div></div>"+
+   "<div class='grid2'><div class='field'><label>单文件大小上限（MB，0=不限）</label><input type='number' id='srcMax' min='0' value='"+(s.maxFileMB||0)+"'><div class='hint'>超过上限跳过并在历史里记录</div></div>"+
+   "<div class='field'><label>历史回扫</label><select id='srcRescan'>"+
+     "<option value='new'"+(s.rescan==="new"?" selected":"")+">只下新消息</option>"+
+     "<option value='500'"+(s.rescan==="500"?" selected":"")+">回扫最近 500 条</option>"+
+     "<option value='all'"+(s.rescan==="all"?" selected":"")+">回扫全部历史</option></select>"+
+     "<div class='hint'>去重库自动跳过已下载，不重复下</div></div></div>";
+}
+function readSourceForm(){
+  return {saveDir:$("#srcDir").value.trim(),
+    types:$$(".src-type").filter(function(c){return c.checked}).map(function(c){return c.value}),
+    maxFileMB:+$("#srcMax").value||0,rescan:$("#srcRescan").value,listenDiscussion:$("#srcDisc")? $("#srcDisc").checked:true};
+}
+function addSource(){
+  showModal("<h3>添加来源频道</h3>"+sourceFormHtml(null)+
+   "<div class='mfoot'><button class='btn lg' onclick='closeModal()'>取消</button><button class='btn pri lg' id='srcAddOk'>添加并监听</button></div>");
+  $("#srcAddOk").onclick=function(){
+    var link=$("#srcLink").value.trim();
+    if(!link){toast("请先粘贴频道链接");return}
+    var body=readSourceForm();body.link=link;
+    act(api("sources",{method:"POST",body:body}),"已添加来源",function(){closeModal();loadSources()});
+  };
+}
+function editSource(id){
+  var s=state.sources.filter(function(x){return x.id===id})[0];if(!s)return;
+  showModal("<h3>来源设置 · "+esc(s.name)+"</h3>"+sourceFormHtml(s)+
+   "<div class='mfoot'><button class='btn lg' onclick='closeModal()'>取消</button><button class='btn pri lg' id='srcEditOk'>保存</button></div>");
+  $("#srcEditOk").onclick=function(){
+    act(api("sources/"+encodeURIComponent(id),{method:"PUT",body:readSourceForm()}),"来源设置已保存",function(){closeModal();loadSources()});
+  };
+}
+
+/* ---------- 媒体库 ---------- */
+function loadLibrary(){
+  $("#main").innerHTML="<h1>媒体库</h1><p class='sub'>加载中…</p>";
+  api("library").then(function(r){
+    state.library=r||{items:[]};renderLibrary();
+  }).catch(function(e){
+    $("#main").innerHTML="<h1>媒体库</h1><p class='sub'>按来源 → 类型浏览已下载文件</p>"+errBox(e.message,"loadLibrary");
+  });
+}
+function renderLibrary(){
+  var items=(state.library&&state.library.items)||[];
+  var srcNames=[];items.forEach(function(i){if(srcNames.indexOf(i.source)<0)srcNames.push(i.source)});
+  var html="<h1>媒体库</h1><p class='sub'>按来源 → 类型浏览 · 共 "+items.length+" 个文件"+
+    (state.library&&state.library.totalBytes?" · "+fmtSize(state.library.totalBytes):"")+"</p>";
+  html+="<div class='tabs'><button class='tab"+(!state.libSource?" on":"")+"' onclick=\"state.libSource='';renderLibrary()\">全部来源</button>"+
+    srcNames.map(function(n){return "<button class='tab"+(state.libSource===n?" on":"")+"' onclick=\"state.libSource='"+esc(n).replace(/'/g,"\\'")+"';renderLibrary()\">"+esc(n)+"</button>"}).join("")+"</div>";
+  html+="<div class='tabs'>"+[["","全部类型"],["video","视频"],["image","图片"],["audio","音频"],["file","文件"]].map(function(t){
+    return "<button class='tab"+(state.libType===t[0]?" on":"")+"' onclick=\"state.libType='"+t[0]+"';renderLibrary()\">"+t[1]+"</button>";
+  }).join("")+"<button class='tab' onclick='loadLibrary()'>刷新</button></div>";
+  var filtered=items.filter(function(i){
+    return (!state.libSource||i.source===state.libSource)&&(!state.libType||i.type===state.libType||(state.libType==="file"&&i.type==="document"));
+  });
+  if(!filtered.length){html+="<div class='panel'><div class='empty'>这里还没有文件<br>下载完成后会自动出现在这里</div></div>";$("#main").innerHTML=html;return}
+  var groups={};
+  filtered.forEach(function(i){var k=(i.source||"未知来源")+" / "+(TYPE_LABEL[i.type]||i.type||"文件");(groups[k]=groups[k]||[]).push(i)});
+  Object.keys(groups).forEach(function(k){
+    html+="<div class='panel'><h2>"+esc(k)+"<span class='tag gr'>"+groups[k].length+" 个</span></h2><div class='media'>"+
+     groups[k].map(function(i){
+       var icon=i.type==="image"?"🖼":i.type==="audio"?"♪":i.type==="video"?"▶":"▤";
+       var grad=i.type==="image"?"background:linear-gradient(135deg,#7a5af8,#b692f6)":i.type==="audio"?"background:linear-gradient(135deg,#12b76a,#32d583)":"";
+       var thumb=i.thumbUrl?"<img src='"+esc(i.thumbUrl)+"' alt=''>":icon;
+       return "<div class='mitem'><div class='th' style='"+grad+"' onclick=\"previewMedia('"+i.id+"')\">"+thumb+"</div>"+
+        "<p title='"+esc(i.fileName)+"'>"+esc(i.fileName)+"</p><span>"+fmtSize(i.sizeBytes)+" · "+fmtTime(i.modifiedAt)+"</span>"+
+        "<div class='acts'><button class='btn' onclick=\"previewMedia('"+i.id+"')\">预览</button>"+
+        "<button class='btn' onclick=\"openDir('"+i.id+"')\">打开目录</button>"+
+        "<button class='btn danger' onclick=\"deleteMedia('"+i.id+"')\">删除</button></div></div>";
+     }).join("")+"</div></div>";
+  });
+  html+="<p style='font-size:12px;color:#8a94a6'>点击预览播放 · 删除进入回收站（可恢复）· 打开所在目录在飞牛文件管理中定位</p>";
+  $("#main").innerHTML=html;
+}
+function findMedia(id){return ((state.library&&state.library.items)||[]).filter(function(i){return i.id===id})[0]}
+function previewMedia(id){
+  var i=findMedia(id);if(!i)return;
+  var url="api/library/file?id="+encodeURIComponent(id);
+  var body;
+  if(DEMO)body="<div class='empty' style='background:#101828;border-radius:10px;color:#d0d5dd'>演示模式预览占位<br>"+esc(i.fileName)+"</div>";
+  else if(i.type==="video")body="<video controls autoplay src='"+url+"'></video>";
+  else if(i.type==="image")body="<img class='preview' src='"+url+"' alt='"+esc(i.fileName)+"'>";
+  else if(i.type==="audio")body="<audio controls autoplay style='width:100%' src='"+url+"'></audio>";
+  else body="<p style='line-height:1.9;font-size:13px'>该类型不支持在线预览，可下载后查看。</p>";
+  showModal("<h3>"+esc(i.fileName)+"</h3>"+body+
+   "<dl class='kv' style='margin-top:14px'><dt>来源</dt><dd>"+esc(i.source||"")+"</dd><dt>类型</dt><dd>"+(TYPE_LABEL[i.type]||esc(i.type||""))+"</dd>"+
+   "<dt>大小</dt><dd>"+fmtSize(i.sizeBytes)+"</dd><dt>路径</dt><dd>"+esc(i.path||"")+"</dd><dt>时间</dt><dd>"+fmtTime(i.modifiedAt)+"</dd></dl>"+
+   "<div class='mfoot'><button class='btn lg' onclick=\"openDir('"+i.id+"')\">打开所在目录</button>"+
+   "<button class='btn lg danger' onclick=\"deleteMedia('"+i.id+"')\">删除到回收站</button>"+
+   "<button class='btn pri lg' onclick='closeModal()'>关闭</button></div>",true);
+}
+function openDir(id){
+  act(api("library/open-dir",{method:"POST",body:{id:id}}),"已请求打开所在目录");
+}
+function deleteMedia(id){
+  var i=findMedia(id)||{};
+  confirmBox("删除到回收站","确定把「"+esc(i.fileName||id)+"」移入回收站吗？之后可在回收站恢复。","移入回收站",function(){
+    act(api("library",{method:"DELETE",body:{id:id}}),"已移入回收站",function(){closeModal();loadLibrary()});
+  },true);
+}
+
+/* ---------- 首次配置向导 ---------- */
+function loadWizard(){
+  renderWizard();
+  if(!DEMO){
+    api("wizard/state").then(function(w){
+      state.wizard=w||{};
+      if(state.wizardStep===3)renderWizard();
+      if(w&&w.configured)toast("已完成配置，可在此重新走一遍向导修改账号");
+    }).catch(function(){});
+  }
+}
+function wzProxyBody(){
+  var t=$("#wzProxyType")?$("#wzProxyType").value:"none";
+  return {enabled:t!=="none",type:t==="none"?"":t,host:$("#wzProxyHost")?$("#wzProxyHost").value.trim():"",
+    port:$("#wzProxyPort")?(+$("#wzProxyPort").value||0):0,username:$("#wzProxyUser")?$("#wzProxyUser").value.trim():"",
+    password:$("#wzProxyPass")?$("#wzProxyPass").value:""};
+}
+/* 目录选择弹窗：从飞牛已授权目录浏览子目录 */
+var dirPickTarget=null,dirPickPath="",dirPickPrevModal=null;
+function pickDir(inputId){
+  dirPickTarget=inputId;
+  var mb=$("#modalBox");
+  dirPickPrevModal=($("#modal").classList.contains("on")&&mb.innerHTML)?mb.innerHTML:null;
+  var cur=$( "#"+inputId)?$("#"+inputId).value.trim():"";
+  showModal("<h3>从 NAS 选择目录</h3><div id='dirPickBody'><p style='font-size:13px;color:#667085'>加载已授权目录…</p></div>"+
+   "<div class='mfoot'><button class='btn lg' onclick='dirPickCancel()'>取消</button>"+
+   "<button class='btn pri lg' id='dirPickOk' disabled onclick='dirPickConfirm()'>选择此目录</button></div>",true);
+  dirPickLoad(cur||"");
+}
+function dirPickLoad(path){
+  api("dirs"+(path?"?path="+encodeURIComponent(path):"")).then(function(r){
+    dirPickPath=r.path||"";
+    var h="";
+    if(r.hint)h+="<div class='warnbox'>"+esc(r.hint)+"</div>";
+    h+="<p style='font-size:13px;margin:8px 0'>当前：<b style='word-break:break-all'>"+esc(r.path||"已授权目录")+"</b>"+
+       (r.path?(r.writable?" <span style='color:#067647'>可写</span>":" <span style='color:#b42318'>不可写，不能选择</span>"):"")+"</p>";
+    if(r.parent!==undefined&&r.path)h+="<p><button class='btn' onclick=\"dirPickLoad('"+esc(r.parent)+"')\">↑ 上一级</button></p>";
+    var dirs=r.dirs||[];
+    if(!dirs.length&&!r.hint)h+="<p style='font-size:13px;color:#667085'>没有子目录，可直接选择当前目录。</p>";
+    h+="<div style='max-height:46vh;overflow:auto'>"+dirs.map(function(d){
+      return "<div style='display:flex;gap:8px;align-items:center;padding:9px 4px;border-bottom:1px solid #eef1f6'>"+
+       "<span style='flex:1;word-break:break-all;font-size:13px'>📁 "+esc(d.name)+(d.writable?"":" <span style='color:#b42318'>(不可写)</span>")+"</span>"+
+       "<button class='btn' onclick=\"dirPickLoad('"+esc(d.path).replace(/'/g,"\\'")+"')\">打开</button></div>";
+    }).join("")+"</div>";
+    $("#dirPickBody").innerHTML=h;
+    var ok=$("#dirPickOk");if(ok)ok.disabled=!(r.path&&r.writable);
+  }).catch(function(e){
+    /* 手动路径不在授权范围等：退回授权根目录并提示 */
+    if(path){dirPickLoad("");setTimeout(function(){toast(e.message)},50)}
+    else $("#dirPickBody").innerHTML="<div class='errbox'>"+esc(e.message)+"</div>";
+  });
+}
+function dirPickRestore(){
+  if(dirPickPrevModal){$("#modalBox").innerHTML=dirPickPrevModal;dirPickPrevModal=null;return true}
+  closeModal();return false;
+}
+function dirPickCancel(){dirPickRestore()}
+function dirPickConfirm(){
+  var target=dirPickTarget,path=dirPickPath;
+  dirPickRestore();
+  var el=$("#"+target);
+  if(el&&path){el.value=path;el.dispatchEvent(new Event("input"))}
+}
+function wizardStepsHtml(cur){
+  var labels=["获取 API_ID / API_HASH","创建 Bot 拿 Token","登录账号与保存目录"];
+  return "<div class='steps'>"+labels.map(function(l,i){
+    var cls=i+1<cur?"done":i+1===cur?"on":"";
+    return "<div class='step "+cls+"' data-n='"+(i+1)+"' onclick='state.wizardStep="+(i+1)+";renderWizard()' style='cursor:pointer'>"+l+"</div>";
+  }).join("")+"</div>";
+}
+function renderWizard(){
+  var cur=state.wizardStep;
+  var html="<h1>首次配置向导</h1><p class='sub'>三步完成，全部在页面里操作，不用改任何文件</p>";
+  html+=wizardStepsHtml(cur);
+  if(cur===1){
+    html+="<div class='guide'><b>第 1 步：申请 API_ID / API_HASH（约 2 分钟，免费）</b><ol>"+
+     "<li>用浏览器打开 <a href='https://my.telegram.org' target='_blank' rel='noopener'>my.telegram.org</a>，输入你的手机号登录（验证码会发到 Telegram 客户端）</li>"+
+     "<li>点击 <code>API development tools</code></li>"+
+     "<li>App title 填 <code>TG Porter</code>，Short name 填 <code>tgporter</code>，Platform 选 <code>Desktop</code>，提交创建</li>"+
+     "<li>页面会显示 <code>api_id</code>（一串数字）和 <code>api_hash</code>（一串字母数字），复制填到下面</li></ol>"+
+     "<span style='color:#667085'>这是 Telegram 官方给个人客户端的接口凭据，只保存在你的 NAS 上加密存储，不要发给任何人。</span></div>"+
+     "<div class='panel'><div class='grid2'>"+
+     "<div class='field'><label>API_ID</label><input type='text' id='wzApiId' inputmode='numeric' placeholder='如 12345678'></div>"+
+     "<div class='field'><label>API_HASH</label><input type='password' id='wzApiHash' placeholder='粘贴 api_hash' autocomplete='off'></div></div>"+
+     "<div id='wzStep1Msg'></div>"+
+     "<p><button class='btn pri lg' onclick='wizardSaveApi()'>保存并继续</button></p></div>";
+  }else if(cur===2){
+    html+="<div class='guide'><b>第 2 步：创建你的 Bot（约 1 分钟）</b><ol>"+
+     "<li>在 Telegram 里打开 <a href='https://t.me/BotFather' target='_blank' rel='noopener'>@BotFather</a>，发送 <code>/newbot</code></li>"+
+     "<li>按提示给 Bot 起名字（如 <code>我的媒体保存</code>）和用户名（必须以 <code>bot</code> 结尾，如 <code>my_saver_bot</code>）</li>"+
+     "<li>BotFather 会回复一串 Token，形如 <code>123456:ABC-DEF…</code>，复制粘贴到下面</li></ol>"+
+     "<span style='color:#667085'>Token 相当于 Bot 的密码，只保存在你的 NAS 上加密存储、掩码显示，不要发给任何人。以后你把消息转发给这个 Bot，它就能识别来源并保存。</span></div>"+
+     "<div class='panel'><div class='field'><label>Bot Token</label><input type='password' id='wzBotToken' placeholder='粘贴 BotFather 给的 Token' autocomplete='off'>"+
+     "<div class='hint'>粘贴后点校验，会显示 Bot 用户名确认无误才保存</div></div>"+
+     "<div id='wzStep2Msg'></div>"+
+     "<p style='display:flex;gap:10px;flex-wrap:wrap'><button class='btn lg' onclick='state.wizardStep=1;renderWizard()'>上一步</button>"+
+     "<button class='btn lg' onclick='wizardCheckBot()'>校验 Token</button>"+
+     "<button class='btn pri lg' id='wzBotNext' disabled onclick='state.wizardStep=3;renderWizard()'>校验通过，继续</button></p></div>";
+  }else{
+    html+="<div class='guide'><b>第 3 步：登录你的 Telegram 账号并选保存目录</b><ol>"+
+     "<li>输入手机号（带国家区号，如 <code>+86…</code>），点发送验证码</li>"+
+     "<li>验证码会发到你已登录的 Telegram 客户端，填入后点登录；如开启两步验证，再输入密码</li>"+
+     "<li>选择保存目录（须在飞牛已授权目录内），之后监听到的媒体按来源 → 类型自动分组保存</li></ol>"+
+     "<span style='color:#667085'>会话只保存在 NAS 本地，用于监听你已加入的频道/群；失效时会在总览和通知中心明确提示重新登录。</span></div>"+
+     "<div class='panel'>"+
+     "<div class='grid2'><div class='field'><label>手机号</label><input type='tel' id='wzPhone' placeholder='+86 138…' autocomplete='tel'></div>"+
+     "<div class='field'><label>验证码</label><div style='display:flex;gap:8px'><input type='text' id='wzCode' inputmode='numeric' placeholder='5 位验证码' style='flex:1'>"+
+     "<button class='btn' id='wzSendCode' onclick='wizardSendCode()'>发送验证码</button></div></div></div>"+
+     "<div class='field' id='wz2faWrap' style='display:none'><label>两步验证密码（2FA）</label><input type='password' id='wz2fa' placeholder='账号开启了两步验证时填写' autocomplete='current-password'></div>"+
+     (function(){var w=state.wizard||{},px=w.proxy||{};
+       return "<div class='field'><label>保存目录</label><div style='display:flex;gap:8px'><input type='text' id='wzSaveDir' style='flex:1' value='"+esc(w.saveDir||"")+"' placeholder='/vol3/1000/4T/video/tg'>"+
+       "<button class='btn' onclick=\"pickDir('wzSaveDir')\">从 NAS 选择</button></div>"+
+       "<div class='hint'>可手动输入，或从飞牛已授权目录中选择；按来源与类型自动分组</div></div>"+
+       "<div class='field'><label>代理（全局配置，登录/Bot/监听/下载共用；NAS 无法直连 Telegram 时填）</label>"+
+       "<select id='wzProxyType'>"+["none","http","socks5"].map(function(t){return "<option value='"+t+"'"+(((px.enabled?px.type:"none")||"none")===t?" selected":"")+">"+(t==="none"?"不使用代理":t)+"</option>"}).join("")+"</select></div>"+
+       "<div class='grid2'><div class='field'><label>代理地址</label><input type='text' id='wzProxyHost' value='"+esc(px.host||"")+"' placeholder='192.168.31.6'></div>"+
+       "<div class='field'><label>代理端口</label><input type='number' id='wzProxyPort' value='"+(px.port||"")+"' placeholder='7891'></div></div>"+
+       "<div class='grid2'><div class='field'><label>代理用户名（可选）</label><input type='text' id='wzProxyUser' value='"+esc(px.username||"")+"'></div>"+
+       "<div class='field'><label>代理密码（可选）</label><input type='password' id='wzProxyPass' placeholder='"+(px.passwordMasked?esc(px.passwordMasked)+"（留空不修改）":"")+"'></div></div>"+
+       "<div class='hint'><button class='btn' onclick='wizardProxyTest()'>测试连通（登录路径）</button> <span id='wzProxyMsg'></span></div>";})()+
+     "<div id='wzStep3Msg'></div>"+
+     "<p style='display:flex;gap:10px;flex-wrap:wrap'><button class='btn lg' onclick='state.wizardStep=2;renderWizard()'>上一步</button>"+
+     "<button class='btn pri lg' onclick='wizardLogin()'>登录并完成配置</button></p></div>";
+  }
+  $("#main").innerHTML=html;
+}
+function wizardSaveApi(){
+  var id=$("#wzApiId").value.trim(),hash=$("#wzApiHash").value.trim(),msg=$("#wzStep1Msg");
+  if(!/^\d+$/.test(id)){msg.innerHTML="<div class='errbox'>API_ID 应为一串数字，请核对 my.telegram.org 页面</div>";return}
+  if(hash.length<16){msg.innerHTML="<div class='errbox'>API_HASH 长度不对，请完整复制粘贴</div>";return}
+  api("wizard/api-credentials",{method:"POST",body:{apiId:id,apiHash:hash}}).then(function(){
+    toast("API 凭据已加密保存");state.wizardStep=2;renderWizard();
+  }).catch(function(e){msg.innerHTML="<div class='errbox'>保存失败："+esc(e.message)+"</div>"});
+}
+function wizardCheckBot(){
+  var token=$("#wzBotToken").value.trim(),msg=$("#wzStep2Msg");
+  if(!/^\d+:[A-Za-z0-9_-]+$/.test(token)){msg.innerHTML="<div class='errbox'>Token 格式不对，应形如 123456:ABC-DEF…，请从 BotFather 回复里完整复制</div>";return}
+  msg.innerHTML="<p style='font-size:13px;color:#667085'>正在校验 Token…</p>";
+  api("wizard/bot-token",{method:"POST",body:{token:token}}).then(function(r){
+    var name=(r&&r.username)||"";
+    msg.innerHTML="<div class='okbox'>✓ Token 校验通过：Bot 用户名 <b>"+esc(name)+"</b>，已加密保存（掩码显示）</div>";
+    $("#wzBotNext").disabled=false;
+  }).catch(function(e){msg.innerHTML="<div class='errbox'>校验失败："+esc(e.message)+"。请确认 Token 完整、代理可达 Telegram 后重试。</div>"});
+}
+function wizardSendCode(){
+  var phone=$("#wzPhone").value.trim(),msg=$("#wzStep3Msg"),btn=$("#wzSendCode");
+  if(phone.replace(/\D/g,"").length<7){msg.innerHTML="<div class='errbox'>请填写带国家区号的手机号</div>";return}
+  btn.disabled=true;btn.textContent="发送中…";
+  api("wizard/login/send-code",{method:"POST",body:{phone:phone,proxy:wzProxyBody()}}).then(function(r){
+    msg.innerHTML="<div class='okbox'>"+esc((r&&r.message)||"验证码已发送到你的 Telegram 客户端，请填入上方验证码")+"</div>";
+    var left=60;btn.textContent=left+" 秒后可重发";
+    var timer=setInterval(function(){left--;if(left<=0){clearInterval(timer);btn.disabled=false;btn.textContent="发送验证码"}else btn.textContent=left+" 秒后可重发"},1000);
+  }).catch(function(e){btn.disabled=false;btn.textContent="发送验证码";msg.innerHTML="<div class='errbox'>发送失败："+esc(e.message)+"</div>"});
+}
+function wizardProxyTest(){
+  var proxy=wzProxyBody(),msg=$("#wzProxyMsg");
+  if(!proxy.enabled||!proxy.host){msg.textContent="未启用代理，将直连 Telegram";return}
+  msg.textContent="测试中…";
+  api("wizard/proxy-test",{method:"POST",body:{proxy:proxy}}).then(function(r){
+    msg.innerHTML="<span style='color:#067647'>✓ "+esc((r&&r.message)||"代理连通")+((r&&r.latencyMs)?"（"+r.latencyMs+" ms）":"")+"</span>";
+  }).catch(function(e){msg.innerHTML="<span style='color:#b42318'>✗ 不通："+esc(e.message)+"</span>"});
+}
+function wizardLogin(){
+  var msg=$("#wzStep3Msg");
+  var body={phone:$("#wzPhone").value.trim(),code:$("#wzCode").value.trim(),
+    password:$("#wz2fa")?$("#wz2fa").value:"",saveDir:$("#wzSaveDir").value.trim(),proxy:wzProxyBody()};
+  if(!body.code&&!body.password){msg.innerHTML="<div class='errbox'>请先发送并填入验证码</div>";return}
+  if(!body.saveDir){msg.innerHTML="<div class='errbox'>请填写保存目录（须在已授权目录内）</div>";return}
+  msg.innerHTML="<p style='font-size:13px;color:#667085'>正在登录…</p>";
+  api("wizard/login/verify",{method:"POST",body:body}).then(function(r){
+    if(r&&r.needPassword){
+      $("#wz2faWrap").style.display="";
+      msg.innerHTML="<div class='warnbox'>该账号开启了两步验证，请填写 2FA 密码后再次点「登录并完成配置」</div>";
+      return;
+    }
+    return api("wizard/complete",{method:"POST",body:{saveDir:body.saveDir,proxy:body.proxy}}).then(function(){
+      msg.innerHTML="<div class='okbox'><b>配置完成</b>"+(r&&r.username?"，已登录 "+esc(r.username):"")+"。接下来去「来源频道」添加要监听的频道，或把消息转发给 Bot。</div>"+
+       "<p style='margin-top:10px;display:flex;gap:10px;flex-wrap:wrap'><button class='btn pri' onclick=\"go('sources')\">添加来源频道</button>"+
+       "<button class='btn' onclick=\"go('overview')\">进入总览</button></p>";
+      toast("配置完成");
+    });
+  }).catch(function(e){msg.innerHTML="<div class='errbox'>登录失败："+esc(e.message)+"</div>"});
+}
+
+/* ---------- 设置 ---------- */
+var CHANNELS=[
+ ["internal","应用内通知中心","总览页通知中心，免配置",[]],
+ ["wecom","企业微信","群机器人 Webhook",[["webhook","Webhook 地址","https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"]]],
+ ["dingtalk","钉钉","群机器人 Webhook（可加签）",[["webhook","Webhook 地址","https://oapi.dingtalk.com/robot/send?access_token=…"],["secret","加签密钥（可选）","SEC…"]]],
+ ["feishu","飞书","群机器人 Webhook（可签名）",[["webhook","Webhook 地址","https://open.feishu.cn/open-apis/bot/v2/hook/…"],["secret","签名密钥（可选）",""]]],
+ ["webhook","通用 Webhook","POST JSON 到你的地址",[["url","URL","https://…"],["secret","签名密钥（可选）",""]]],
+ ["email","邮件 SMTP","发送通知邮件",[["host","SMTP 服务器","smtp.qq.com"],["port","端口","465"],["username","邮箱账号",""],["password","授权码/密码",""],["to","收件人",""]]],
+ ["bark","Bark","iOS 推送",[["server","服务器","https://api.day.app"],["key","设备 Key",""]]],
+ ["serverchan","Server酱","微信推送",[["sendKey","SendKey","SCT…"]]],
+ ["pushplus","PushPlus","微信推送",[["token","Token",""]]],
+ ["ntfy","ntfy","自建/公共主题推送",[["server","服务器","https://ntfy.sh"],["topic","主题 Topic",""],["token","Token（可选）",""]]],
+ ["tgbot","Telegram Bot","用你的 Bot 发消息给你",[["chatId","接收用户 Chat ID / @用户名","留空发给白名单本人"]]]
+];
+var EVENTS=[["completed","下载完成"],["failed","下载失败"],["sessionExpired","会话失效"]];
+function loadSettings(){
+  $("#main").innerHTML="<h1>设置</h1><p class='sub'>加载中…</p>";
+  api("settings").then(function(s){
+    state.settings=s||{};renderSettings();
+  }).catch(function(e){
+    $("#main").innerHTML="<h1>设置</h1><p class='sub'>全部可视化配置</p>"+errBox(e.message,"loadSettings");
+  });
+}
+function switchHtml(id,on){return "<button class='sw"+(on?"":" off")+"' id='"+id+"' data-on='"+(on?1:0)+"' onclick='toggleSwitch(this)' aria-label='开关'></button>"}
+function toggleSwitch(el){var on=el.getAttribute("data-on")==="1";el.setAttribute("data-on",on?0:1);el.classList.toggle("off",on)}
+function switchVal(id){var el=document.getElementById(id);return el?el.getAttribute("data-on")==="1":false}
+function renderSettings(){
+  var s=state.settings||{},proxy=s.proxy||{},notify=s.notify||{};
+  var html="<h1>设置</h1><p class='sub'>全部可视化配置，保存即生效（同时下载数对新任务生效）· 密钥加密存储、掩码显示</p>";
+  html+="<div class='grid2'>";
+  /* 下载 */
+  html+="<div class='panel'><h2>下载</h2>"+
+   "<div class='field'><label>同时下载数：<span id='concVal'>"+(s.maxConcurrent||16)+"</span></label>"+
+   "<input type='range' id='setConc' min='1' max='32' value='"+(s.maxConcurrent||16)+"' oninput=\"document.getElementById('concVal').textContent=this.value\">"+
+   "<div class='hint'>1–32，默认 16；调大占带宽和连接，调小更稳</div></div>"+
+   "<div class='row'><div class='grow'>按来源分组<span>每个频道/群一个文件夹</span></div>"+switchHtml("setGroupSource",s.groupBySource!==false)+"</div>"+
+   "<div class='row'><div class='grow'>按类型分组<span>来源目录下再分视频 / 图片 / 音频 / 文件</span></div>"+switchHtml("setGroupType",s.groupByType!==false)+"</div>"+
+   "<div class='row'><div class='grow'>跳过重复（去重）<span>去重库命中自动跳过并在历史记录</span></div>"+switchHtml("setDedup",s.skipDuplicate!==false)+"</div>"+
+   "<div class='field' style='margin-top:14px'><label>文件名模板</label><input type='text' id='setTpl' value='"+esc(s.fileNameTemplate||"{原名}")+"' oninput='tplPreview()'>"+
+   "<div class='chips'>"+["{原名}","{来源}","{日期}","{消息ID}","{类型}","{大小}"].map(function(v){
+     return "<button class='chip' onclick=\"insertTpl('"+v+"')\">"+v+"</button>"}).join("")+"</div>"+
+   "<div class='hint'>默认 <code>{原名}</code> 保留原始文件名；重名自动加短哈希；已有文件不改名。预览：<b id='tplPrev'></b></div></div>"+
+   "<div class='grid2'><div class='field'><label>单文件上限（MB，0=不限）</label><input type='number' id='setMaxFile' min='0' value='"+(s.maxFileMB||0)+"'></div>"+
+   "<div class='field'><label>续扫条数</label><input type='number' id='setResume' min='0' value='"+(s.resumeScanLimit!=null?s.resumeScanLimit:0)+"'>"+
+   "<div class='hint'>0=只监听新消息（默认）；填数字则启动时回扫每个来源最近多少条补漏，已下载/已失败不会重复入队</div></div></div>"+
+   "<div class='field'><label>默认保存目录</label><div style='display:flex;gap:8px'><input type='text' id='setSaveDir' style='flex:1' value='"+esc(s.saveDir||"")+"' placeholder='/vol3/1000/4T/video/tg'>"+
+   "<button class='btn' onclick=\"pickDir('setSaveDir')\">从 NAS 选择</button></div>"+
+   "<div class='hint'>可手动输入，或从飞牛已授权目录中选择</div></div>"+
+   "<p><button class='btn pri lg' onclick='saveDownloadSettings()'>保存下载设置</button></p></div>";
+  /* 账号与安全 */
+  html+="<div class='panel'><h2>账号与密钥</h2>"+
+   "<dl class='kv'><dt>API_ID</dt><dd>"+esc(s.apiIdMasked||"未配置")+"</dd>"+
+   "<dt>API_HASH</dt><dd>"+esc(s.apiHashMasked||"未配置")+"</dd>"+
+   "<dt>Bot Token</dt><dd>"+esc(s.botTokenMasked||"未配置")+(s.botUsername?" · "+esc(s.botUsername):"")+"</dd></dl>"+
+   "<p style='margin:12px 0;display:flex;gap:10px;flex-wrap:wrap'><button class='btn' onclick=\"go('wizard')\">重新走配置向导 / 更换密钥</button>"+
+   "<button class='btn' onclick=\"go('wizard')\">重新登录用户账号</button></p>"+
+   "<div class='field'><label>代理类型</label><select id='setProxyType'>"+
+     ["none","http","socks5"].map(function(t){return "<option value='"+t+"'"+(((proxy.enabled?proxy.type:"none")||"none")===t?" selected":"")+">"+(t==="none"?"不使用代理":t)+"</option>"}).join("")+"</select></div>"+
+   "<div class='grid2'><div class='field'><label>代理地址</label><input type='text' id='setProxyHost' value='"+esc(proxy.host||"")+"' placeholder='192.168.31.6'></div>"+
+   "<div class='field'><label>代理端口</label><input type='number' id='setProxyPort' value='"+(proxy.port||"")+"' placeholder='7891'></div></div>"+
+   "<div class='grid2'><div class='field'><label>代理用户名（可选）</label><input type='text' id='setProxyUser' value='"+esc(proxy.username||"")+"'></div>"+
+   "<div class='field'><label>代理密码（可选）</label><input type='password' id='setProxyPass' placeholder='"+(proxy.passwordMasked?esc(proxy.passwordMasked)+"（留空不修改）":"")+"'></div></div>"+
+   "<p style='display:flex;gap:10px;flex-wrap:wrap;align-items:center'><button class='btn' onclick='testProxySettings()'>测试连通</button><span id='proxyTestMsg' style='font-size:12px'></span>"+
+   "<button class='btn pri' onclick='saveProxySettings()'>保存代理</button></p>"+
+   "<div class='field' style='margin-top:16px'><label>允许使用 Bot 的用户（白名单）</label>"+
+   "<textarea id='setWhitelist' placeholder='每行一个 @用户名 或用户 ID，默认仅你本人'>"+esc((s.whitelist||[]).join("\n"))+"</textarea>"+
+   "<div class='hint'>留空=仅账号本人可用；填写后只有白名单用户给 Bot 转发/发指令才处理</div></div>"+
+   "<div class='field'><label>完成通知用户</label><input type='text' id='setNotifyUser' value='"+esc(s.notifyUser||"")+"' placeholder='留空默认发给本人'></div>"+
+   "<p><button class='btn pri lg' onclick='saveWhitelist()'>保存白名单</button></p></div>";
+  html+="</div>";
+  /* 通知 */
+  html+="<div class='panel'><h2>通知（内部 + 外部渠道）</h2>"+
+   "<p style='font-size:12px;color:#8a94a6;margin-bottom:14px;line-height:1.7'>每个渠道可单独开关、填写配置、发送测试，并按事件类型（下载完成 / 下载失败 / 会话失效）分别决定是否推送。密钥类字段掩码显示，留空表示不修改。</p>"+
+   CHANNELS.map(function(ch){
+     var key=ch[0],cfg=notify[key]||{},ev=cfg.events||{};
+     var fields=ch[3].map(function(f){
+       var masked=cfg[f[0]+"Masked"];
+       var isSecret=/key|token|secret|password|webhook|url/i.test(f[0]);
+       return "<div class='field'><label>"+esc(f[1])+"</label><input type='"+(isSecret?"password":"text")+"' id='nt-"+key+"-"+f[0]+"' placeholder='"+esc(masked?masked+"（留空不修改）":f[2])+"' autocomplete='off'></div>";
+     }).join("");
+     return "<div class='chan' id='chan-"+key+"'><div class='head'>"+
+      "<div class='grow'><b>"+esc(ch[1])+"</b><span>"+esc(ch[2])+(cfg.enabled?" · 已启用":"")+"</span></div>"+
+      switchHtml("nt-"+key+"-enabled",!!cfg.enabled)+
+      "<button class='btn' onclick=\"document.getElementById('chan-"+key+"').classList.toggle('open')\">配置</button>"+
+      "<button class='btn' onclick=\"testChannel('"+key+"')\">测试发送</button></div>"+
+      "<div class='body'>"+(fields?"<div class='grid2'>"+fields+"</div>":"<p style='font-size:12px;color:#8a94a6;margin-bottom:10px'>无需额外配置</p>")+
+      "<div class='evrow'><span>推送事件：</span>"+EVENTS.map(function(e){
+        return "<label class='chk'><input type='checkbox' id='nt-"+key+"-ev-"+e[0]+"'"+(ev[e[0]]?" checked":"")+">"+e[1]+"</label>";
+      }).join("")+"</div>"+
+      "<p style='margin-top:10px'><button class='btn pri' onclick=\"saveChannel('"+key+"')\">保存该渠道</button> <span id='nt-"+key+"-msg' style='font-size:12px'></span></p>"+
+      "</div></div>";
+   }).join("")+"</div>";
+  $("#main").innerHTML=html;
+  tplPreview();
+}
+function insertTpl(v){var el=$("#setTpl");el.value+=v;tplPreview();el.focus()}
+function tplPreview(){
+  var el=$("#setTpl"),prev=$("#tplPrev");if(!el||!prev)return;
+  var out=el.value.replace(/\{原名\}/g,"69").replace(/\{来源\}/g,"来源频道A").replace(/\{日期\}/g,"2026-12-31")
+    .replace(/\{消息ID\}/g,"12345").replace(/\{类型\}/g,"视频").replace(/\{大小\}/g,"1.4GB");
+  prev.textContent=(out||"69")+".mp4";
+}
+function saveDownloadSettings(){
+  var body={maxConcurrent:+$("#setConc").value,groupBySource:switchVal("setGroupSource"),
+    groupByType:switchVal("setGroupType"),skipDuplicate:switchVal("setDedup"),
+    fileNameTemplate:$("#setTpl").value.trim()||"{原名}",maxFileMB:+$("#setMaxFile").value||0,
+    resumeScanLimit:+$("#setResume").value||0,saveDir:$("#setSaveDir").value.trim()};
+  act(api("settings",{method:"PUT",body:body}),"下载设置已保存");
+}
+function proxyBody(){
+  var type=$("#setProxyType").value;
+  return {enabled:type!=="none",type:type==="none"?"":type,host:$("#setProxyHost").value.trim(),
+    port:+$("#setProxyPort").value||0,username:$("#setProxyUser").value.trim(),password:$("#setProxyPass").value};
+}
+function testProxySettings(){
+  var p=proxyBody(),msg=$("#proxyTestMsg");
+  if(!p.enabled){msg.textContent="未启用代理";return}
+  msg.textContent="测试中…";
+  api("wizard/proxy-test",{method:"POST",body:{proxy:p}}).then(function(r){
+    msg.innerHTML="<span style='color:#067647'>✓ "+esc((r&&r.message)||"代理连通")+((r&&r.latencyMs)?"（"+r.latencyMs+" ms）":"")+"</span>";
+  }).catch(function(e){msg.innerHTML="<span style='color:#b42318'>✗ 不通："+esc(e.message)+"</span>"});
+}
+function saveProxySettings(){act(api("settings",{method:"PUT",body:{proxy:proxyBody()}}),"代理设置已保存")}
+function saveWhitelist(){
+  var list=$("#setWhitelist").value.split(/\n|,/).map(function(x){return x.trim()}).filter(Boolean);
+  act(api("settings",{method:"PUT",body:{whitelist:list,notifyUser:$("#setNotifyUser").value.trim()}}),"白名单已保存");
+}
+function channelBody(key){
+  var ch=CHANNELS.filter(function(c){return c[0]===key})[0];
+  var cfg={enabled:switchVal("nt-"+key+"-enabled"),events:{}};
+  EVENTS.forEach(function(e){var el=document.getElementById("nt-"+key+"-ev-"+e[0]);cfg.events[e[0]]=!!(el&&el.checked)});
+  ch[3].forEach(function(f){var el=document.getElementById("nt-"+key+"-"+f[0]);if(el&&el.value.trim())cfg[f[0]]=el.value.trim()});
+  return cfg;
+}
+function saveChannel(key){
+  var body={notify:{}};body.notify[key]=channelBody(key);
+  var msg=document.getElementById("nt-"+key+"-msg");
+  api("settings",{method:"PUT",body:body}).then(function(){
+    toast("通知渠道已保存");if(msg)msg.innerHTML="<span style='color:#067647'>✓ 已保存</span>";
+  }).catch(function(e){if(msg)msg.innerHTML="<span style='color:#b42318'>保存失败："+esc(e.message)+"</span>";toast("保存失败："+e.message)});
+}
+function testChannel(key){
+  var ch=CHANNELS.filter(function(c){return c[0]===key})[0];
+  /* 先保存当前填写再测试，确保测的是最新配置 */
+  var body={notify:{}};body.notify[key]=channelBody(key);
+  api("settings",{method:"PUT",body:body}).then(function(){
+    return api("notify/test/"+encodeURIComponent(key),{method:"POST",body:{}});
+  }).then(function(r){
+    toast(ch[1]+"："+((r&&r.message)||"测试通知已发送，请查收"));
+  }).catch(function(e){toast(ch[1]+" 测试失败："+e.message)});
+}
+/* ---------- 日志（顶级页，与设置平级） ---------- */
+function loadLogsPage(){
+  $("#main").innerHTML="<h1>日志</h1><p class='sub'>下载 / 错误 / 系统日志，分级筛选与导出</p>"+
+   "<div class='panel'><h2>日志<button class='more' onclick='exportLogs()'>导出日志</button></h2>"+
+   "<div class='tabs' id='logCatTabs'>"+[["all","全部"],["download","下载"],["error","错误"],["system","系统"]].map(function(t){
+     return "<button class='tab"+(state.logCat===t[0]?" on":"")+"' onclick=\"state.logCat='"+t[0]+"';loadLogs()\">"+t[1]+"</button>"}).join("")+"</div>"+
+   "<div class='searchbar'><select id='logLevel' onchange='state.logLevel=this.value;loadLogs()'>"+
+     [["all","全部分级"],["debug","DEBUG"],["info","INFO"],["warn","WARN"],["error","ERROR"]].map(function(l){
+       return "<option value='"+l[0]+"'"+(state.logLevel===l[0]?" selected":"")+">"+l[1]+"</option>"}).join("")+"</select>"+
+   "<button class='btn' onclick='loadLogs()'>刷新日志</button></div>"+
+   "<div id='logArea'><div class='empty'>日志加载中…</div></div>"+
+   "<p style='font-size:12px;color:#8a94a6;margin-top:10px'>应用层日志已过滤底层协议刷屏；导出为文本文件便于排查。</p></div>";
+  loadLogs();
+}
+function loadLogs(){
+  var area=$("#logArea");if(!area)return;
+  $$("#logCatTabs .tab").forEach(function(t){t.classList.remove("on")});
+  var cats=["all","download","error","system"],idx=cats.indexOf(state.logCat);
+  var tabs=$$("#logCatTabs .tab");if(tabs[idx])tabs[idx].classList.add("on");
+  api("logs?level="+encodeURIComponent(state.logLevel)+"&category="+encodeURIComponent(state.logCat)).then(function(r){
+    var logs=(r&&r.logs)||r||[];
+    state.logs=logs;
+    var filtered=logs.filter(function(l){
+      if(state.logLevel!=="all"&&l.level!==state.logLevel)return false;
+      if(state.logCat==="error")return l.level==="error"||l.category==="error";
+      if(state.logCat!=="all"&&l.category!==state.logCat)return false;
+      return true;
+    });
+    area.innerHTML=filtered.length?"<div class='logbox'>"+filtered.map(function(l){
+      return "<span class='lv-"+esc(l.level||"info")+"'>"+fmtTime(l.time||l.createdAt)+" ["+esc((l.level||"info").toUpperCase())+"] ["+esc(l.category||"system")+"]</span> "+esc(l.message||"");
+    }).join("\n")+"</div>":"<div class='empty'>该筛选下暂无日志</div>";
+  }).catch(function(e){area.innerHTML=errBox(e.message,"loadLogs")});
+}
+function exportLogs(){
+  if(DEMO){
+    var text=(state.logs||[]).map(function(l){return fmtTime(l.time)+" ["+(l.level||"").toUpperCase()+"] ["+l.category+"] "+l.message}).join("\n");
+    downloadBlob(text,"tgporter-logs.txt");return;
+  }
+  fetch("api/logs/export?level="+encodeURIComponent(state.logLevel)+"&category="+encodeURIComponent(state.logCat))
+    .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.blob()})
+    .then(function(b){
+      var a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="tgporter-logs.txt";a.click();
+      setTimeout(function(){URL.revokeObjectURL(a.href)},2000);toast("日志已导出");
+    }).catch(function(e){toast("导出失败："+e.message)});
+}
+function downloadBlob(text,name){
+  var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"}));
+  a.download=name;a.click();setTimeout(function(){URL.revokeObjectURL(a.href)},2000);toast("日志已导出");
+}
+
+/* ---------- 路由 ---------- */
+var PAGES={overview:loadOverview,tasks:loadTasks,sources:loadSources,library:loadLibrary,wizard:loadWizard,settings:loadSettings,logs:loadLogsPage};
+function go(page){
+  if(location.hash!=="#"+page)location.hash=page;
+  else route();
+}
+function route(){
+  var p=(location.hash||"").replace("#","")||new URLSearchParams(location.search).get("p")||"overview";
+  if(!PAGES[p])p="overview";
+  state.page=p;
+  $$("#nav a").forEach(function(a){a.classList.toggle("on",a.getAttribute("data-p")===p)});
+  window.scrollTo(0,0);
+  PAGES[p]();
+}
+window.addEventListener("hashchange",route);
+
+
+/* 增量更新单个任务行：不整表重绘、不闪烁、保持滚动位置 */
+function updateTaskRow(task){
+  var row=document.querySelector("[data-task='"+task.id+"']");
+  if(!row)return; // 不在当前列表（如其它标签页）则只更新状态数据
+  var tmp=document.createElement("div");
+  tmp.innerHTML=taskRow(task,state.page==="tasks");
+  if(tmp.firstChild)row.replaceWith(tmp.firstChild);
+}
+/* ---------- SSE 实时进度（相对路径 api/events） ---------- */
+var sseTimer=null;
+function setConn(ok,text){
+  state.sseOk=ok;
+  var box=$("#connBox");
+  if(box)box.innerHTML="<span class='dot"+(ok?"":" warn")+"'></span>实时连接："+esc(text);
+}
+function scheduleRefresh(){
+  clearTimeout(sseTimer);
+  sseTimer=setTimeout(function(){
+    if(state.page==="tasks")refreshTasks(true);
+    else refreshTasks(false);
+  },600);
+}
+function connectSSE(){
+  if(DEMO){setConn(true,"演示模式");return}
+  var es;
+  try{es=new EventSource("api/events")}catch(e){setConn(false,"不支持，将定时刷新");return}
+  es.onopen=function(){setConn(true,"已连接，进度实时刷新")};
+  es.onerror=function(){setConn(false,"重连中…（进度仍会定时刷新）")};
+  var onMsg=function(ev){
+    var data=null;try{data=JSON.parse(ev.data)}catch(e){}
+    if(data&&data.type==="task"&&data.task){
+      var found=false,statusChanged=false;
+      state.tasks=state.tasks.map(function(t){if(t.id===data.task.id){found=true;if(data.task.status&&data.task.status!==t.status)statusChanged=true;return Object.assign({},t,data.task)}return t});
+      if(!found){state.tasks.unshift(data.task);statusChanged=true}
+      updateBadge();
+      if(statusChanged&&(state.page==="tasks"||state.page==="overview"))scheduleRefresh();
+      else updateTaskRow(data.task);
+      return;
+    }
+    if(data&&data.type==="notification"){
+      /* 下载完成/失败等通知只进通知中心，不弹窗打扰；总览静默刷新未读 */
+      refreshNotifications();
+      return;
+    }
+    scheduleRefresh();
+  };
+  es.onmessage=onMsg;
+  ["task","progress","notification","overview","source"].forEach(function(name){es.addEventListener(name,onMsg)});
+}
+/* SSE 不可用时的兜底轮询（仅任务/总览页） */
+setInterval(function(){
+  if(DEMO||state.sseOk)return;
+  if(state.page==="tasks")refreshTasks(true);
+  else if(state.page==="overview")loadOverview();
+},8000);
+
+/* ---------- 启动：未配置自动进向导 ---------- */
+(function init(){
+  connectSSE();
+  var initial=(location.hash||"").replace("#","")||new URLSearchParams(location.search).get("p")||"";
+  if(DEMO){route();refreshTasks(false);return}
+  api("overview").then(function(o){
+    state.configured=!!(o&&o.configured);
+    if(!state.configured&&initial!=="wizard"){
+      location.hash="wizard";
+      if(state.page==="wizard")route();
+      toast("尚未完成配置，先走首次配置向导");
+      return;
+    }
+    route();refreshTasks(false);
+  }).catch(function(){
+    /* 后端暂不可达：不白屏，按目标页渲染并在页内显示错误 */
+    route();
+  });
+})();
+</script>
+</body></html>

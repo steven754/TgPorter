@@ -1,0 +1,4 @@
+#!/bin/bash
+# 无安装密码：仅飞牛管理员经统一网关进入；账号配置在应用内向导完成。
+mkdir -p "${TRIM_PKGVAR}/data"
+exit 0

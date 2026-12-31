@@ -1,0 +1,21 @@
+#!/bin/bash
+# 卸载回调：仅当用户在卸载向导明确选择「删除数据」时，
+# 才删除应用自己的 var 目录内容（配置/会话/去重库/日志）；默认保留。
+# 已下载到授权目录的媒体文件不在此目录内，不会被删除。
+if [ "${wizard_delete_data:-keep}" != "delete" ]; then
+    exit 0
+fi
+var_dir="${TRIM_PKGVAR:-}"
+case "$var_dir" in
+    */tgporter|*/tgporter/) ;;
+    *) exit 0 ;;
+esac
+trimmed="${var_dir%/}"
+case "$trimmed" in
+    /*/*/*) ;;
+    *) exit 0 ;;
+esac
+if [ -d "$trimmed" ]; then
+    find "$trimmed" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+fi
+exit 0

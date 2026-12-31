@@ -1,0 +1,1 @@
+[{"items":[{"field":"wizard_delete_data","initValue":"keep","label":"应用数据处理","options":[{"label":"保留数据（配置、登录会话、去重库与日志保留，重装可恢复）","value":"keep"},{"label":"删除数据（删除配置、登录会话、去重库与日志，不可恢复；需重新登录）","value":"delete"}],"type":"radio"},{"helpText":"默认保留数据。已下载到授权目录的媒体文件不在应用数据目录内，两种选择都不会删除这些媒体文件。","type":"tips"}],"stepTitle":"卸载 TG搬运工"}]

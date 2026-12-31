@@ -1,0 +1,9 @@
+dist/
+*.fpk
+packaging/fnos/ICON.PNG
+packaging/fnos/ICON_256.PNG
+packaging/fnos/app/ui/images/
+data/
+*.session
+secret.key
+.env

@@ -1,0 +1,4 @@
+#!/bin/bash
+# 无应用设置密码；授权目录变更后需重启应用（TRIM_DATA_ACCESSIBLE_PATHS 启动时注入）。
+mkdir -p "${TRIM_PKGVAR}/data"
+exit 0
