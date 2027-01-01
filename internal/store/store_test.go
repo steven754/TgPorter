@@ -189,3 +189,44 @@ func TestSourceKindPersistAndPreserve(t *testing.T) {
 		t.Fatalf("kind cleared by empty upsert: %+v err %v", src, err)
 	}
 }
+
+func TestUpgradeKeepsResumePositionAndRetryBudget(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{FileName: "video.mp4", FileKey: "doc:10", Downloaded: 3 << 30, Size: 4 << 30, Status: StatusQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTaskStatus(task.ID, StatusDownloading, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Reopen a pre-upgrade schema after an interrupted download.
+	if _, err := st.db.Exec("ALTER TABLE tasks DROP COLUMN retry_at"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if n, err := st.ResetInterrupted(); err != nil || n != 1 {
+		t.Fatalf("reset %d %v", n, err)
+	}
+	queued, err := st.NextQueued(1)
+	if err != nil || len(queued) != 1 || queued[0].ID != task.ID || queued[0].Attempts != 0 || queued[0].Downloaded != task.Downloaded {
+		t.Fatalf("queued=%+v err=%v", queued, err)
+	}
+	// A scheduler result fetched before a pause may not override it.
+	if err := st.SetTaskStatus(task.ID, StatusPaused, ""); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := st.StartQueued(task.ID); started || err != nil {
+		t.Fatalf("start paused task %v %v", started, err)
+	}
+}
