@@ -169,7 +169,7 @@ type Task struct {
 	PartPath      string `json:"-"`
 	Error         string `json:"error,omitempty"`
 	Attempts      int    `json:"attempts"`
-	Origin        string `json:"origin"` // user|bot
+	Origin        string `json:"origin"`      // user|bot
 	SourceKind    string `json:"source_kind"` // bot|channel|discussion
 	PeerType      string `json:"peer_type"`
 	AccessHash    int64  `json:"-"`
@@ -757,11 +757,11 @@ func (s *Store) FindActiveTask(chatID int64, messageID int, fileKey string) (*Ta
 
 type TaskFilter struct {
 	SourceKind string // bot|channel|discussion|""
-	Status string // exact status, or "active" (queued+downloading+paused), "history" (completed+failed+canceled+skipped), "" = all
-	Query  string
-	ChatID int64
-	Limit  int
-	Offset int
+	Status     string // exact status, or "active" (queued+downloading+paused), "history" (completed+failed+canceled+skipped), "" = all
+	Query      string
+	ChatID     int64
+	Limit      int
+	Offset     int
 }
 
 func (s *Store) ListTasks(f TaskFilter) ([]Task, int, error) {
@@ -868,6 +868,14 @@ func (s *Store) RequeueWithoutAttempt(id int64, errMsg string) error {
 	return err
 }
 
+// ResetTaskAttempts clears the retry budget (manual resume/retry).
+func (s *Store) ResetTaskAttempts(id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE tasks SET attempts=0 WHERE id=?`, id)
+	return err
+}
+
 func (s *Store) SetTaskPaths(id int64, savePath, partPath string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -897,10 +905,10 @@ func (s *Store) UpdateTaskMedia(t Task) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`UPDATE tasks SET file_ref=?, doc_access_hash=?, dc_id=?,
-		size=CASE WHEN ?>0 THEN ? ELSE size END,
+		size=CASE WHEN ?>0 THEN ? ELSE size END, origin=CASE WHEN ?<>'' THEN ? ELSE origin END,
 		refresh_origin=?, refresh_peer_type=?, refresh_chat_id=?, refresh_access_hash=?, refresh_message_id=?
 		WHERE id=?`,
-		t.FileRef, t.DocAccessHash, t.DCID, t.Size, t.Size,
+		t.FileRef, t.DocAccessHash, t.DCID, t.Size, t.Size, t.Origin, t.Origin,
 		t.RefreshOrigin, t.RefreshPeerType, t.RefreshChatID, t.RefreshAccessHash, t.RefreshMessageID, t.ID)
 	return err
 }

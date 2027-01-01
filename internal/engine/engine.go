@@ -106,7 +106,8 @@ func IsConnDeadError(err error) bool {
 		return false
 	}
 	s := err.Error()
-	for _, k := range []string{"connection dead", "DC is closed", "client already closed",
+	for _, k := range []string{"connection dead", "DC is closed", "client already closed", "engine was closed",
+		"session closed", "connection closed", "use of closed network connection",
 		"connection reset", "broken pipe", "i/o timeout",
 		"no such host", "proxy CONNECT", "dial proxy", "EOF"} {
 		if strings.Contains(s, k) {
@@ -646,15 +647,15 @@ func (e *Engine) download(ctx context.Context, rs *runState) {
 					e.notify("failed", "下载连接异常", fmt.Sprintf("连接已断开（%v），全部下载已暂停，%s 后自动重试，不会重复刷失败。", err, breakerCooldown))
 				}
 			}
-			if attempts < maxAutoAttempts {
-				// Requeue without counting as a file failure: also undo
-				// the attempts increment from download start, otherwise
-				// five connection-dead cycles permanently fail the file.
-				_ = e.st.RequeueWithoutAttempt(t.ID, "连接异常，等待重试: "+err.Error())
-				q, _ := e.st.GetTask(t.ID)
-				e.emitTask(q)
-				return
-			}
+			// Connection-layer errors are never a per-file failure,
+			// regardless of attempts (manual retries of old failed
+			// tasks may already exceed maxAutoAttempts): requeue and
+			// undo the attempts increment; the breaker pauses the
+			// whole queue so a dead connection cannot spin.
+			_ = e.st.RequeueWithoutAttempt(t.ID, "连接异常，等待重试: "+err.Error())
+			q, _ := e.st.GetTask(t.ID)
+			e.emitTask(q)
+			return
 		} else if attempts < 3 && isTransient(err) {
 			backoff := time.Duration(1<<attempts) * 2 * time.Second
 			e.logf("warn", "download", "下载暂时失败 %s（第 %d 次），%s 后重试: %v", t.FileName, attempts, backoff, err)
@@ -863,6 +864,7 @@ func (e *Engine) Resume(id int64) error {
 	default:
 		return fmt.Errorf("task is %s, cannot resume", t.Status)
 	}
+	_ = e.st.ResetTaskAttempts(id)
 	_ = e.st.SetTaskStatus(id, store.StatusQueued, "")
 	updated, _ := e.st.GetTask(id)
 	e.emitTask(updated)
@@ -961,7 +963,7 @@ func (e *Engine) ResumeAll() {
 
 func isTransient(err error) bool {
 	s := err.Error()
-	for _, k := range []string{"timeout", "temporary", "short read", "incomplete download"} {
+	for _, k := range []string{"timeout", "temporary", "short read", "incomplete download", "FILE_REFERENCE_EXPIRED", "file_reference"} {
 		if strings.Contains(s, k) {
 			return true
 		}

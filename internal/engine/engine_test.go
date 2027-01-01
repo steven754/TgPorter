@@ -517,3 +517,52 @@ func TestDownloadTailPartKeepsFullLimit(t *testing.T) {
 		}
 	}
 }
+
+type engineClosedSource struct{}
+
+func (engineClosedSource) Fetch(ctx context.Context, task *store.Task, offset int64, limit int) ([]byte, error) {
+	return nil, fmt.Errorf("invoke pool: rpcDoRequest: engine was closed")
+}
+
+// Regression (0.1.27): "engine was closed" (pool retired under concurrent
+// downloads) and "waitSession: connection dead" on manually retried old
+// tasks (attempts already >= maxAutoAttempts) must requeue, never fail.
+func TestEngineClosedConnDeadNeverFails(t *testing.T) {
+	for _, msg := range []string{
+		"invoke pool: rpcDoRequest: engine was closed",
+		"invoke pool: rpcDoRequest: waitSession: connection dead",
+	} {
+		if !IsConnDeadError(errors.New(msg)) {
+			t.Fatalf("not classified conn-dead: %s", msg)
+		}
+	}
+	src := engineClosedSource{}
+	eng, st, _ := setup(t, src, func(s *store.Settings) { s.MaxConcurrent = 2 })
+	task, err := eng.Enqueue(enqueueReq(-1001, 300, "doc:ec", "ec.mp4", 1024))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ { // simulate old task retried many times
+		_ = st.SetTaskStatus(task.ID, store.StatusDownloading, "")
+	}
+	_ = st.SetTaskStatus(task.ID, store.StatusQueued, "")
+	runEngine(t, eng)
+	time.Sleep(1500 * time.Millisecond)
+	got, _ := st.GetTask(task.ID)
+	if got.Status == store.StatusFailed {
+		t.Fatalf("conn-dead counted as failure: %+v", got)
+	}
+	stats, _ := st.Stats()
+	if stats.Failed != 0 {
+		t.Fatalf("failed=%d", stats.Failed)
+	}
+	// Manual retry resets the attempt budget.
+	_ = st.SetTaskStatus(task.ID, store.StatusFailed, "x")
+	if err := eng.Retry(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetTask(task.ID)
+	if got.Attempts != 0 || got.Status != store.StatusQueued {
+		t.Fatalf("retry did not reset: %+v", got)
+	}
+}

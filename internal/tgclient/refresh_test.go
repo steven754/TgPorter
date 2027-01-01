@@ -163,3 +163,96 @@ func TestIsAuthKeyUnregistered(t *testing.T) {
 		t.Fatal("false positive")
 	}
 }
+
+// 0.1.28: channel-sync tasks must not waste bare-ID targets.
+func TestRefreshTargetsChannelSyncNoBareID(t *testing.T) {
+	task := &store.Task{Origin: "user", SourceKind: "channel", PeerType: "channel", ChatID: -100123, MessageID: 55, DocID: 9}
+	for _, rt := range refreshTargets(task) {
+		if rt.peerType == "" {
+			t.Fatalf("bare-ID target for channel-sync: %+v", rt)
+		}
+	}
+}
+func TestDiagnoseMiss(t *testing.T) {
+	task := &store.Task{DocID: 9}
+	if got := diagnoseMiss([]tg.MessageClass{&tg.MessageEmpty{ID: 1}}, task); got == "" {
+		t.Fatal("empty diag")
+	}
+	msg := &tg.Message{ID: 1, Media: &tg.MessageMediaDocument{Document: &tg.Document{ID: 77, FileReference: []byte("x")}}}
+	if got := diagnoseMiss([]tg.MessageClass{msg}, task); !contains(got, "77") {
+		t.Fatalf("doc mismatch diag=%s", got)
+	}
+}
+func contains(s, sub string) bool {
+	return len(s) >= len(sub) && (func() bool {
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				return true
+			}
+		}
+		return false
+	})()
+}
+func TestFloodErr(t *testing.T) {
+	if _, ok := floodErr(refreshErrString("rpc error code 420: FLOOD_WAIT_3116")); !ok {
+		t.Fatal("flood not detected")
+	}
+	if _, ok := floodErr(refreshErrString("boom")); ok {
+		t.Fatal("false flood")
+	}
+}
+func TestApplyRefreshedPersistsContext(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	created, err := st.CreateTask(store.Task{ChatID: -1001, MessageID: 5, FileKey: "doc:9", FileName: "a.mp4", Origin: "bot", PeerType: "channel", DocID: 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{st: st, logf: func(string, string, string, ...any) {}}
+	task := *created
+	info := &MediaInfo{FileRef: []byte("fresh"), DocAccessHash: 3, DCID: 5, Size: 100}
+	rt := refreshTarget{"user", "channel", -1001, 42, 5}
+	if err := m.applyRefreshed(&task, info, "user", rt); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.GetTask(created.ID)
+	if got.Origin != "user" || got.RefreshOrigin != "user" || got.RefreshAccessHash != 42 || string(got.FileRef) != "fresh" {
+		t.Fatalf("context not persisted: %+v ref=%s", got, got.FileRef)
+	}
+}
+
+// Regression 0.1.29: NAS task error was the bare pool-wrapped
+// "invoke pool: rpcDoRequest: rpc error code 400: FILE_REFERENCE_EXPIRED"
+// with progress unchanged — refresh succeeded but fresh ref was rejected
+// and the loop leaked the bare error. Recovery must trigger on this exact
+// shape and final failure must wrap true cause + contexts tried.
+func TestRecoverExpiredRefPoolWrapped(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m := &Manager{st: st, logf: func(string, string, string, ...any) {}}
+	task := &store.Task{ID: 1, FileName: "a.mp4", Origin: "bot", PeerType: "channel",
+		ChatID: -100123, MessageID: 55, FileKey: "doc:9", DocID: 9, DCID: 5,
+		FileRef: []byte("old")}
+	raw := errorString("invoke pool: rpcDoRequest: rpc error code 400: FILE_REFERENCE_EXPIRED")
+	if !isFileRefExpired(raw) {
+		t.Fatal("pool-wrapped expiry not detected")
+	}
+	_, err, _ = m.recoverExpiredRef(context.Background(), task, 1048576, 524288, "bot", raw)
+	if err == nil {
+		t.Fatal("expected failure without clients")
+	}
+	if err.Error() == raw.Error() {
+		t.Fatal("bare pool error leaked")
+	}
+	for _, want := range []string{"file_reference", "已试", "offset=1048576", "FILE_REFERENCE_EXPIRED"} {
+		if !contains(err.Error(), want) {
+			t.Fatalf("error %q missing %q", err, want)
+		}
+	}
+}
