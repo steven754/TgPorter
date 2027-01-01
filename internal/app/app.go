@@ -57,10 +57,16 @@ func New(dataDir string) (*App, error) {
 	a.Engine = engine.New(st, nil, a.logf, a.Notify.Notify)
 	a.Notify.SetOnEvent(a.Engine.BroadcastNotification)
 	a.Manager = tgclient.New(st, tgclient.Hooks{
-		Enqueue:      a.Engine.Enqueue,
-		OnAuthorized: func(string) { a.Engine.ResetBreaker() },
-		PauseAll:     a.Engine.PauseAll,
-		ResumeAll:    a.Engine.ResumeAll,
+		Enqueue: a.Engine.Enqueue,
+		OnAuthorized: func(kind string) {
+			if kind == "user" {
+				a.Engine.ResetBreaker()
+			} else {
+				a.Engine.Wake()
+			}
+		},
+		PauseAll:  a.Engine.PauseAll,
+		ResumeAll: a.Engine.ResumeAll,
 		StatusText: func() string {
 			stats, _ := st.Stats()
 			user, bot := a.Manager.Status()

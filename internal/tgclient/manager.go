@@ -12,7 +12,6 @@
 package tgclient
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -24,7 +23,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -82,7 +80,7 @@ type clientState struct {
 	userID   int64
 	err      string
 	api      *tg.Client
-	client   *telegram.Client
+	client   downloadClient
 	// reconnect bookkeeping, surfaced on the overview
 	attempt     int
 	nextRetryAt time.Time
@@ -177,18 +175,16 @@ type Manager struct {
 	discMu       sync.Mutex
 	discTried    map[int64]time.Time
 	poolMu       sync.Mutex
-	pools        map[string]telegram.CloseInvoker // kind:dc -> download pool
-	poolHomeDC   map[string]int                   // kind -> account home DC learned from USER_MIGRATE probe
-	poolBadUntil map[string]time.Time             // kind:dc -> probe-failure cooldown (no rpc hammering / log spam)
-	migrating    map[string]bool                  // kind -> primary DC migration in flight
+	pools        map[string]*downloadPool
+	poolHomeDC   map[string]int // DC_ID_INVALID fallback, scoped to the current login
+	poolBadUntil map[string]time.Time
+	floodUntil   time.Time // checked by RPCs already waiting on a pool/refresh
 	healthMu     sync.Mutex
 	refreshSem   chan struct{} // serializes file_reference refresh (single-flight)
 	refreshSemMu sync.Mutex
 	refreshLast  time.Time
 	hashCacheMu  sync.Mutex
 	hashCache    map[int64]hashCacheEntry
-	preMu        sync.Mutex
-	preRefreshed map[int64]time.Time
 	lastFetchErr string
 	lastFetchAt  time.Time
 	lastOKAt     time.Time
@@ -197,16 +193,18 @@ type Manager struct {
 
 // DownloadHealth reflects real download-connection health for the overview.
 type DownloadHealth struct {
-	OK          bool   `json:"ok"`
-	LastError   string `json:"last_error,omitempty"`
-	LastErrorAt int64  `json:"last_error_at,omitempty"`
-	LastOKAt    int64  `json:"last_ok_at,omitempty"`
+	Pools       map[string]PoolStats `json:"pools,omitempty"`
+	OK          bool                 `json:"ok"`
+	LastError   string               `json:"last_error,omitempty"`
+	LastErrorAt int64                `json:"last_error_at,omitempty"`
+	LastOKAt    int64                `json:"last_ok_at,omitempty"`
 }
 
 func (m *Manager) DownloadHealth() DownloadHealth {
+	pools := m.poolStats()
 	m.healthMu.Lock()
 	defer m.healthMu.Unlock()
-	h := DownloadHealth{OK: true, LastError: m.lastFetchErr}
+	h := DownloadHealth{OK: true, LastError: m.lastFetchErr, Pools: pools}
 	if !m.lastFetchAt.IsZero() {
 		h.LastErrorAt = m.lastFetchAt.Unix()
 	}
@@ -453,6 +451,10 @@ func (m *Manager) newTelegramClient(kind string, cs *clientState, handler telegr
 		// rotating resolver tries the next DC IP.
 		return wrapFirstRead(conn, 12*time.Second), nil
 	}
+	// gotd calls OnDead for individual data connections as well. Only
+	// the primary reconnect backoff can change the account's readiness.
+	// gotd requires auth transfers to be serialized per account.
+	transfer := make(chan struct{}, 1)
 	opts := telegram.Options{
 		// Fast first reconnect (500ms) growing to at most 15s; the wrapper
 		// also drives the overview's reconnect attempt / next-retry display,
@@ -466,21 +468,18 @@ func (m *Manager) newTelegramClient(kind string, cs *clientState, handler telegr
 		},
 		DialTimeout:     15 * time.Second,
 		ExchangeTimeout: 12 * time.Second,
-		OnDead: func() {
-			// Only a previously-authorized client going dead is a download
-			// health event; pool sub-connections and the initial connect
-			// also fire OnDead and must not paint the overview red.
-			if cs != nil {
-				cs.mu.Lock()
-				was := cs.state == "authorized"
-				if was {
-					cs.state = "reconnecting"
+		OnTransfer: func(ctx context.Context, _ *telegram.Client, fn func(context.Context) error) error {
+			select {
+			case transfer <- struct{}{}:
+				defer func() { <-transfer }()
+				if m.flooded() {
+					return engine.ErrSourceNotReady
 				}
-				cs.mu.Unlock()
-				if was {
-					m.recordFetch(errors.New("connection dead"))
-					m.logf("warn", "system", "%s 连接已断开，正在自动重连", kind)
-				}
+				err := fn(ctx)
+				m.noteFlood(err)
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
 			}
 		},
 		SessionStorage: &session.FileStorage{Path: m.SessionPath(kind)},
@@ -1040,267 +1039,6 @@ func (m *Manager) clientDiag(kind string) string {
 	return fmt.Sprintf("%s client unavailable (state=%s authorized=%v api=%v)", kind, cs.state, cs.authorized, cs.api != nil)
 }
 
-// dropPools retires cached pools so the next Fetch builds fresh ones.
-// Close is delayed: closing immediately kills other in-flight downloads
-// sharing the pool with "engine was closed" (16-way concurrency turned
-// one dead connection into a batch of failures).
-func (m *Manager) dropPools(kind string) {
-	m.poolMu.Lock()
-	var retired []telegram.CloseInvoker
-	for k, inv := range m.pools {
-		if strings.HasPrefix(k, kind+":") {
-			retired = append(retired, inv)
-			delete(m.pools, k)
-		}
-	}
-	for k := range m.poolBadUntil {
-		if strings.HasPrefix(k, kind+":") {
-			delete(m.poolBadUntil, k)
-		}
-	}
-	m.poolMu.Unlock()
-	retirePools(retired)
-}
-
-func retirePools(retired []telegram.CloseInvoker) {
-	if len(retired) > 0 {
-		go func() {
-			time.Sleep(30 * time.Second)
-			for _, inv := range retired {
-				_ = inv.Close()
-			}
-		}()
-	}
-}
-
-// dropPoolFor retires only the pool serving dcID for kind, instead of
-// every pool of the account: one dead DC pool must not cascade into
-// "engine was closed" for downloads on other DCs sharing the account.
-func (m *Manager) dropPoolFor(kind string, dcID int) {
-	m.poolMu.Lock()
-	var retired []telegram.CloseInvoker
-	key := fmt.Sprintf("%s:%d", kind, dcID)
-	if inv, ok := m.pools[key]; ok {
-		retired = append(retired, inv)
-		delete(m.pools, key)
-	} else if inv, ok := m.pools[kind+":home"]; ok && dcID > 0 && m.poolHomeDC[kind] == dcID {
-		retired = append(retired, inv)
-		delete(m.pools, kind+":home")
-	}
-	m.poolMu.Unlock()
-	retirePools(retired)
-}
-
-// poolProbeCooldown: after a failed pool probe/creation, do not rebuild
-// (and re-probe, re-log) on every queued task; Fetch falls back to the
-// other account and the engine requeues without counting a failure.
-const poolProbeCooldown = 60 * time.Second
-
-func (m *Manager) markPoolBadLocked(key string) {
-	if m.poolBadUntil == nil {
-		m.poolBadUntil = map[string]time.Time{}
-	}
-	m.poolBadUntil[key] = time.Now().Add(poolProbeCooldown)
-}
-
-// migratePrimary moves the account's primary connection to dcID once
-// (gotd MigrateTo restarts the client session on that DC). Used when
-// the server says the account itself lives on the pool DC we just
-// probed: the primary session DC is stale, so rebuild from the
-// correct home DC instead of reusing the misrouted pool.
-func (m *Manager) migratePrimary(kind string, dcID int) {
-	cs := m.stateOf(kind)
-	if cs == nil {
-		return
-	}
-	cs.mu.Lock()
-	tgClient := cs.client
-	cs.mu.Unlock()
-	if tgClient == nil {
-		return
-	}
-	m.poolMu.Lock()
-	if m.migrating == nil {
-		m.migrating = map[string]bool{}
-	}
-	if m.migrating[kind] {
-		m.poolMu.Unlock()
-		return
-	}
-	m.migrating[kind] = true
-	if m.poolHomeDC == nil {
-		m.poolHomeDC = map[string]int{}
-	}
-	m.poolHomeDC[kind] = dcID
-	m.poolMu.Unlock()
-	go func() {
-		defer func() {
-			m.poolMu.Lock()
-			delete(m.migrating, kind)
-			m.poolMu.Unlock()
-		}()
-		m.logf("warn", "download", "%s 账号主 DC 为 DC%d，与当前会话不一致，迁移主连接后重建下载池", kind, dcID)
-		m.dropPools(kind)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		if err := tgClient.MigrateTo(ctx, dcID); err != nil {
-			m.logf("warn", "download", "%s 主连接迁移到 DC%d 失败: %v", kind, dcID, err)
-		}
-	}()
-}
-
-// downloadAPI returns a tg.Client bound to a dedicated connection pool for
-// the file's media DC. Previously all downloads shared the single primary
-// updates connection (plus gotd's 1-conn FILE_MIGRATE sub-pool); under
-// 16-way concurrency that connection died and every Invoke then failed
-// with "waitSession: connection dead".
-func (m *Manager) downloadAPI(ctx context.Context, kind string, dcID int) (*tg.Client, error) {
-	cs := m.stateOf(kind)
-	var tgClient *telegram.Client
-	if cs != nil {
-		cs.mu.Lock()
-		// Same rule as apiFor: authorized-once + live client, even
-		// while reconnecting; pool connections are independent.
-		if cs.authorized {
-			tgClient = cs.client
-		}
-		cs.mu.Unlock()
-	}
-	if tgClient == nil {
-		return nil, engine.ErrSourceNotReady
-	}
-	// gotd Client.DC() unconditionally exportAuthorization()s to the
-	// target DC; exporting to the account's OWN home DC is rejected by
-	// Telegram with DC_ID_INVALID (media on DC5 + home DC5 was exactly
-	// this). Same-DC downloads must use Pool() (current DC, no transfer).
-	// Home DC learned from an earlier USER_MIGRATE probe wins over a
-	// possibly stale Config().ThisDC.
-	m.poolMu.Lock()
-	homeDC := m.poolHomeDC[kind]
-	m.poolMu.Unlock()
-	if homeDC <= 0 {
-		homeDC = tgClient.Config().ThisDC
-	}
-	sameDC := dcID <= 0 || (homeDC > 0 && dcID == homeDC)
-	key := fmt.Sprintf("%s:%d", kind, dcID)
-	if sameDC {
-		key = kind + ":home"
-	}
-	m.poolMu.Lock()
-	defer m.poolMu.Unlock()
-	if m.pools == nil {
-		m.pools = map[string]telegram.CloseInvoker{}
-	}
-	if inv, ok := m.pools[key]; ok {
-		return tg.NewClient(inv), nil
-	}
-	if until, bad := m.poolBadUntil[key]; bad && time.Now().Before(until) {
-		// Recent probe/creation failure: stay in cooldown instead of
-		// hammering rpc + spamming the log for every queued task.
-		return nil, fmt.Errorf("%w: %s pool to DC%d in probe-failure cooldown", engine.ErrSourceNotReady, kind, dcID)
-	}
-	var inv telegram.CloseInvoker
-	var err error
-	if sameDC {
-		inv, err = tgClient.Pool(4)
-	} else {
-		inv, err = tgClient.DC(ctx, dcID, 4)
-		if err != nil && tgerr.Is(err, "DC_ID_INVALID") {
-			// Config ThisDC stale/zero: server says target is not a
-			// valid export target (i.e. it is our home DC). Fall back
-			// to the current-DC pool instead of failing every task.
-			m.logf("info", "download", "%s 导出授权到 DC%d 被拒（DC_ID_INVALID，文件 DC 即账号主 DC），改走本 DC 连接池", kind, dcID)
-			if m.poolHomeDC == nil {
-				m.poolHomeDC = map[string]int{}
-			}
-			m.poolHomeDC[kind] = dcID
-			inv, err = tgClient.Pool(4)
-			key = kind + ":home"
-			if inv2, ok := m.pools[key]; ok {
-				_ = inv.Close()
-				return tg.NewClient(inv2), nil
-			}
-		}
-	}
-	if err != nil {
-		if _, ok := floodErr(err); ok {
-			return nil, err // engine global pause + countdown
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		// Pool creation / authorization transfer failure is account
-		// connection state, not a file failure: cooldown + requeue,
-		// Fetch tries the other account meanwhile.
-		m.markPoolBadLocked(key)
-		m.logf("warn", "download", "%s 到 DC%d 连接池创建/授权迁移失败（%v），不缓存坏池，%s 内改走另一账号/回队列", kind, dcID, err, poolProbeCooldown)
-		return nil, fmt.Errorf("%w: %s pool to DC%d create failed: %v", engine.ErrSourceNotReady, kind, dcID, err)
-	}
-	if !sameDC {
-		// gotd's DC() silently swallows an unauthorized transfer:
-		// if exportAuthorization fails because the primary connection
-		// is mid-reconnect, it returns a pool whose fresh auth key was
-		// never imported/registered on the target DC. Caching that
-		// pool poisons every later download with
-		// AUTH_KEY_UNREGISTERED (0.1.23 batch failure after switching
-		// the download account to the Bot, home DC4 -> file DC5).
-		// Probe the pool with an authorized method before caching.
-		//
-		// users.getUsers(self) is a home-DC method: on the file DC it
-		// answers USER_MIGRATE_<homeDC>. That is NOT a bad pool — the
-		// server recognized the imported authorization and is only
-		// saying where the account lives (an unregistered key gets
-		// AUTH_KEY_UNREGISTERED before method dispatch). upload.getFile
-		// on the file DC with the imported auth is the standard flow,
-		// so cache the pool, remember the home DC, and do not warn /
-		// rebuild on every task (0.1.29 log spam: probe "failure"
-		// USER_MIGRATE (5) on DC4, then engine-was-closed rebuilds).
-		// Any other probe failure means a genuinely bad pool: close
-		// it, never cache/use it, cooldown, fall back to other account.
-		probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		_, perr := tg.NewClient(inv).UsersGetUsers(probeCtx, []tg.InputUserClass{&tg.InputUserSelf{}})
-		cancel()
-		switch classifyPoolProbe(perr, dcID) {
-		case probeOK:
-		case probeAuthMigrate:
-			_, migDC, _ := parseMigrate(perr)
-			if m.poolHomeDC == nil {
-				m.poolHomeDC = map[string]int{}
-			}
-			if m.poolHomeDC[kind] != migDC {
-				m.poolHomeDC[kind] = migDC
-				m.logf("info", "download", "%s 账号主 DC%d，文件在 DC%d，连接池授权已迁移识别，缓存使用", kind, migDC, dcID)
-			}
-		case probeMigrateToPoolDC:
-			// Server says the account lives on the very DC we probed
-			// yet still redirects: primary session DC is stale /
-			// pool misrouted. Discard, migrate primary, cooldown.
-			_ = inv.Close()
-			m.markPoolBadLocked(key)
-			m.logf("warn", "download", "%s 到 DC%d 连接池探测返回迁移到本 DC（%v），丢弃坏池并迁移主连接", kind, dcID, perr)
-			go m.migratePrimary(kind, dcID)
-			return nil, fmt.Errorf("%w: %s pool to DC%d migrate-to-self", engine.ErrSourceNotReady, kind, dcID)
-		default: // probeBad
-			_ = inv.Close()
-			if _, ok := floodErr(perr); ok {
-				return nil, perr
-			}
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			m.markPoolBadLocked(key)
-			if isAuthKeyUnregistered(perr) {
-				m.logf("warn", "download", "%s 到 DC%d 的连接池授权未注册（AUTH_KEY_UNREGISTERED），不缓存坏池，%s 内改走另一账号/回队列", kind, dcID, poolProbeCooldown)
-			} else {
-				m.logf("warn", "download", "%s 到 DC%d 连接池探测失败（%v），不缓存坏池，%s 内改走另一账号/回队列", kind, dcID, perr, poolProbeCooldown)
-			}
-			return nil, fmt.Errorf("%w: %s pool to DC%d probe failed: %v", engine.ErrSourceNotReady, kind, dcID, perr)
-		}
-	}
-	m.pools[key] = inv
-	return tg.NewClient(inv), nil
-}
-
 // isAuthKeyUnregistered detects a pool connection whose auth key was
 // never imported/registered on that DC (401 AUTH_KEY_UNREGISTERED),
 // even if wrapped with %v.
@@ -1348,39 +1086,6 @@ func parseFileMigrate(err error) (int, bool) {
 	return dc, ok && kind == "FILE_MIGRATE"
 }
 
-type poolProbeResult int
-
-const (
-	probeOK poolProbeResult = iota
-	// probeAuthMigrate: USER/PHONE/NETWORK_MIGRATE to another DC —
-	// imported authorization recognized, account home is that DC,
-	// pool is valid for upload.getFile on the file DC.
-	probeAuthMigrate
-	// probeMigrateToPoolDC: migration target is the probed DC itself;
-	// stale primary session / misrouted pool, discard + migrate.
-	probeMigrateToPoolDC
-	// probeBad: any other probe failure; never cache/use the pool.
-	probeBad
-)
-
-func classifyPoolProbe(err error, dcID int) poolProbeResult {
-	if err == nil {
-		return probeOK
-	}
-	kind, migDC, ok := parseMigrate(err)
-	if ok && kind != "FILE_MIGRATE" && kind != "STATS_MIGRATE" {
-		if migDC == dcID {
-			return probeMigrateToPoolDC
-		}
-		return probeAuthMigrate
-	}
-	return probeBad
-}
-
-// refAgeThreshold: references older than this are refreshed before the
-// first part of a download session instead of expiring mid-file.
-const refAgeThreshold = 2 * time.Hour
-
 func floodErr(err error) (time.Duration, bool) {
 	if err == nil {
 		return 0, false
@@ -1391,323 +1096,14 @@ func floodErr(err error) (time.Duration, bool) {
 	return engine.ParseFloodWait(err)
 }
 
-// maybePreRefresh refreshes a stale reference once per task per
-// threshold window, before downloading. Flood errors propagate so the
-// engine pauses globally without counting a failure.
-func (m *Manager) maybePreRefresh(ctx context.Context, task *store.Task) error {
-	created := task.CreatedAt
-	if created == 0 || time.Since(time.Unix(created, 0)) < refAgeThreshold {
-		return nil
-	}
-	m.preMu.Lock()
-	if m.preRefreshed == nil {
-		m.preRefreshed = map[int64]time.Time{}
-	}
-	if time.Since(m.preRefreshed[task.ID]) < refAgeThreshold {
-		m.preMu.Unlock()
-		return nil
-	}
-	m.preRefreshed[task.ID] = time.Now()
-	m.preMu.Unlock()
-	m.logf("info", "download", "引用已超过 %s，下载前预刷新 %s", refAgeThreshold, task.FileName)
-	kind, _, err := m.refreshFileRefOpts(ctx, task, "", nil)
-	if err != nil {
-		if _, ok := floodErr(err); ok {
-			return err
-		}
-		m.logf("warn", "download", "预刷新失败（继续用旧引用试） %s: %v", task.FileName, err)
-		return nil
-	}
-	if kind != "" {
-		task.Origin = kind
-	}
-	return nil
-}
-
-// Fetch implements engine.ChunkSource.
-func (m *Manager) Fetch(ctx context.Context, task *store.Task, offset int64, limit int) ([]byte, error) {
-	if err := m.maybePreRefresh(ctx, task); err != nil {
-		return nil, err // FLOOD_WAIT: engine global pause, no failure counted
-	}
-	kind := task.Origin
-	api, err := m.downloadAPI(ctx, kind, task.DCID)
-	if err != nil {
-		other := "user"
-		if kind == "user" {
-			other = "bot"
-		}
-		api, err = m.downloadAPI(ctx, other, task.DCID)
-		kind = other
-	}
-	if err != nil {
-		if !errors.Is(err, engine.ErrSourceNotReady) {
-			m.recordFetch(err)
-		}
-		return nil, err
-	}
-	data, err := m.fetchPart(ctx, api, task, offset, limit)
-	if isAuthKeyUnregistered(err) {
-		// Cached pool was created before its auth key was imported
-		// (cross-account/DC switch during a reconnect). Drop it and
-		// retry once with a fresh pool, which re-runs the transfer;
-		// then try the other account. This is pool state, not a
-		// file failure.
-		m.logf("warn", "download", "%s 下载连接池授权未注册，丢弃重建后重试 %s", kind, task.FileName)
-		m.dropPoolFor(kind, task.DCID)
-		if api2, derr := m.downloadAPI(ctx, kind, task.DCID); derr == nil {
-			api = api2
-			data, err = m.fetchPart(ctx, api, task, offset, limit)
-		}
-		if isAuthKeyUnregistered(err) {
-			other := "user"
-			if kind == "user" {
-				other = "bot"
-			}
-			m.dropPoolFor(other, task.DCID)
-			if api2, derr := m.downloadAPI(ctx, other, task.DCID); derr == nil {
-				kind, api = other, api2
-				data, err = m.fetchPart(ctx, api, task, offset, limit)
-			}
-		}
-	}
-	if err != nil {
-		if migDC, ok := parseFileMigrate(err); ok && migDC != task.DCID {
-			// Server redirects to the file's real DC: switch pool once.
-			m.logf("info", "download", "%s 文件在 DC%d，切换下载连接", task.FileName, migDC)
-			task.DCID = migDC
-			_ = m.st.UpdateTaskFileRef(task.ID, task.FileRef, task.DocAccessHash, migDC, task.Size)
-			if api2, derr := m.downloadAPI(ctx, kind, migDC); derr == nil {
-				api = api2
-				data, err = m.fetchPart(ctx, api, task, offset, limit)
-			}
-		}
-	}
-	if err != nil {
-		if migKind, migDC, ok := parseMigrate(err); ok && migKind != "FILE_MIGRATE" {
-			// Account-level migration from a pool invoke (pool bypasses
-			// gotd's automatic _MIGRATE handling on the primary
-			// connection): never keep using this pool. Drop only it,
-			// remember the account home DC, try the other account's
-			// pool, then primary APIs (gotd migrates/transfers there
-			// automatically). Still migrating after all that is
-			// connection state, not a file failure: requeue.
-			m.logf("warn", "download", "%s 下载遇 %s 到 DC%d，丢弃该连接池改走另一账号/主连接 %s", kind, migKind, migDC, task.FileName)
-			m.dropPoolFor(kind, task.DCID)
-			m.poolMu.Lock()
-			if m.poolHomeDC == nil {
-				m.poolHomeDC = map[string]int{}
-			}
-			m.poolHomeDC[kind] = migDC
-			m.poolMu.Unlock()
-			if migDC == task.DCID {
-				go m.migratePrimary(kind, migDC)
-			}
-			other := "user"
-			if kind == "user" {
-				other = "bot"
-			}
-			if api2, derr := m.downloadAPI(ctx, other, task.DCID); derr == nil {
-				data, err = m.fetchPart(ctx, api2, task, offset, limit)
-				if err == nil {
-					kind = other
-				}
-			}
-			if err != nil {
-				if _, _, still := parseMigrate(err); still {
-					for _, k := range []string{kind, other} {
-						if papi := m.apiFor(k); papi != nil {
-							data, err = m.fetchPart(ctx, papi, task, offset, limit)
-							if err == nil {
-								kind = k
-								break
-							}
-							if _, _, still2 := parseMigrate(err); !still2 {
-								break
-							}
-						}
-					}
-				}
-			}
-			if err != nil {
-				if _, _, still := parseMigrate(err); still {
-					err = fmt.Errorf("%w: %s account migrate to DC%d pending: %v", engine.ErrSourceNotReady, kind, migDC, err)
-				}
-			}
-		}
-	}
-	if isFileRefExpired(err) {
-		data, err, kind = m.recoverExpiredRef(ctx, task, offset, limit, kind, err)
-	}
-	for attempt := 0; err != nil && engine.IsConnDeadError(err) && attempt < 2; attempt++ {
-		// Dead pool connection: retire it and retry this part once on a
-		// fresh pool (then the other account) instead of surfacing the
-		// error to the engine. Short backoff lets reconnect settle.
-		m.logf("warn", "download", "%s 下载连接断开（%v），重建连接池后重试 %s", kind, err, task.FileName)
-		m.dropPoolFor(kind, task.DCID)
-		select {
-		case <-time.After(time.Duration(attempt+1) * time.Second):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		if attempt == 1 {
-			if kind == "user" {
-				kind = "bot"
-			} else {
-				kind = "user"
-			}
-		}
-		api2, derr := m.downloadAPI(ctx, kind, task.DCID)
-		if derr != nil {
-			err = derr
-			continue
-		}
-		api = api2
-		data, err = m.fetchPart(ctx, api, task, offset, limit)
-		if err == nil {
-			m.logf("info", "download", "连接重建后续下成功 %s（账号 %s）", task.FileName, kind)
-		}
-	}
-	if err != nil && engine.IsConnDeadError(err) {
-		m.dropPoolFor(kind, task.DCID) // force fresh pool on next attempt
-	}
-	if isAuthKeyUnregistered(err) {
-		// Still unregistered after rebuild + account switch (account
-		// mid-reconnect): requeue without counting a file failure
-		// instead of batch-failing every queued task.
-		m.dropPoolFor(kind, task.DCID)
-		m.logf("warn", "download", "%s 下载授权未恢复，任务回队列等待 %s", kind, task.FileName)
-		err = fmt.Errorf("%w: %s auth key unregistered on DC%d", engine.ErrSourceNotReady, kind, task.DCID)
-	}
-	m.recordFetch(err)
-	return data, err
-}
-
-// recoverExpiredRef handles every FILE_REFERENCE_EXPIRED shape (incl.
-// pool-wrapped "invoke pool: rpcDoRequest: rpc error code 400:
-// FILE_REFERENCE_EXPIRED") at the SAME resume offset. 0.1.28 bug: refresh
-// succeeded but the fresh reference was still rejected, the 3-round loop
-// exhausted and the bare pool error leaked as the task failure with no
-// progress and no true cause. Strategy chain, each step only on expiry:
-//  1. serial refresh -> download via refreshed account pool
-//  2. drop+rebuild that pool (poisoned pool auth context) -> retry
-//  3. primary (non-pool) API of same account -> retry
-//  4. refresh preferring the OTHER account, excluding refs already
-//     rejected -> download via other pool, then its primary API
-//
-// Final failure always wraps the true cause + contexts tried; the bare
-// pool error is never returned. Flood during refresh propagates.
-func (m *Manager) recoverExpiredRef(ctx context.Context, task *store.Task, offset int64, limit int, kind string, firstErr error) ([]byte, error, string) {
-	err := firstErr
-	var tried []string
-	var rejectedRefs [][]byte
-	note := func(step string) { tried = append(tried, step) }
-	tryPool := func(k string, freshPool bool) ([]byte, error) {
-		if freshPool {
-			m.dropPoolFor(k, task.DCID)
-		}
-		api, derr := m.downloadAPI(ctx, k, task.DCID)
-		if derr != nil {
-			return nil, derr
-		}
-		return m.fetchPart(ctx, api, task, offset, limit)
-	}
-	// Step 1: serial refresh.
-	m.logf("info", "download", "file_reference 已过期，串行刷新后同断点续下 %s offset=%d（下载账号 %s）", task.FileName, offset, kind)
-	refKind, changed, rerr := m.refreshFileRefOpts(ctx, task, "", nil)
-	if rerr != nil {
-		if _, ok := floodErr(rerr); ok {
-			m.logf("warn", "download", "刷新引用遇 Telegram 限流，暂停全部下载等待恢复 %s: %v", task.FileName, rerr)
-			return nil, rerr, kind
-		}
-		note("刷新失败:" + rerr.Error())
-	} else {
-		if refKind != "" {
-			kind = refKind
-		}
-		note(fmt.Sprintf("刷新(%s,引用变化=%v)", kind, changed))
-		data, ferr := tryPool(kind, false)
-		if ferr == nil {
-			m.logf("info", "download", "file_reference 刷新成功并续下 %s（账号 %s）", task.FileName, kind)
-			return data, nil, kind
-		}
-		err = ferr
-		if !isFileRefExpired(err) {
-			return nil, err, kind
-		}
-		rejectedRefs = append(rejectedRefs, append([]byte(nil), task.FileRef...))
-		note(kind + "池续下仍被拒")
-		// Step 2: fresh pool, same fresh reference.
-		m.logf("warn", "download", "新引用续下仍被拒，重建 %s 连接池后同断点重试 %s dc=%d", kind, task.FileName, task.DCID)
-		data, ferr = tryPool(kind, true)
-		if ferr == nil {
-			return data, nil, kind
-		}
-		err = ferr
-		if !isFileRefExpired(err) {
-			return nil, err, kind
-		}
-		note(kind + "新池仍被拒")
-		// Step 3: primary API bypassing pool.
-		if api := m.apiFor(kind); api != nil {
-			data, ferr = m.fetchPart(ctx, api, task, offset, limit)
-			if ferr == nil {
-				return data, nil, kind
-			}
-			err = ferr
-			if !isFileRefExpired(err) {
-				return nil, err, kind
-			}
-			note(kind + "主连接仍被拒")
-		}
-	}
-	// Step 4: other account, with its own refresh excluding rejected refs.
-	other := "user"
-	if kind == "user" {
-		other = "bot"
-	}
-	m.logf("warn", "download", "改用 %s 账号刷新引用续下 %s", other, task.FileName)
-	refKind, changed, rerr = m.refreshFileRefOpts(ctx, task, other, rejectedRefs)
-	if rerr != nil {
-		if _, ok := floodErr(rerr); ok {
-			return nil, rerr, kind
-		}
-		note(other + "刷新失败:" + rerr.Error())
-	} else {
-		if refKind != "" {
-			kind = refKind
-		}
-		note(fmt.Sprintf("%s刷新(引用变化=%v)", kind, changed))
-		data, ferr := tryPool(kind, false)
-		if ferr == nil {
-			m.logf("info", "download", "换账号刷新后续下成功 %s（账号 %s）", task.FileName, kind)
-			return data, nil, kind
-		}
-		err = ferr
-		if !isFileRefExpired(err) {
-			return nil, err, kind
-		}
-		note(kind + "池续下仍被拒")
-		if api := m.apiFor(kind); api != nil {
-			data, ferr = m.fetchPart(ctx, api, task, offset, limit)
-			if ferr == nil {
-				return data, nil, kind
-			}
-			err = ferr
-			if !isFileRefExpired(err) {
-				return nil, err, kind
-			}
-			note(kind + "主连接仍被拒")
-		}
-	}
-	return nil, fmt.Errorf("file_reference 已过期且刷新后仍被拒（offset=%d dc=%d 已试: %s）真因: %v",
-		offset, task.DCID, strings.Join(tried, " -> "), err), kind
-}
-
 // isFileRefExpired detects FILE_REFERENCE_EXPIRED even if some layer
 // wrapped the RPC error with %v (breaking the tgerr chain).
 func isFileRefExpired(err error) bool {
 	return err != nil && (tgerr.Is(err, "FILE_REFERENCE_EXPIRED") ||
-		strings.Contains(err.Error(), "FILE_REFERENCE_EXPIRED"))
+		tgerr.Is(err, "FILE_REFERENCE_INVALID", "FILE_REFERENCE_EMPTY") ||
+		strings.Contains(err.Error(), "FILE_REFERENCE_EXPIRED") ||
+		strings.Contains(err.Error(), "FILE_REFERENCE_INVALID") ||
+		strings.Contains(err.Error(), "FILE_REFERENCE_EMPTY"))
 }
 
 // alignPartLimit rounds an upload.getFile limit up to a multiple of
@@ -1721,6 +1117,9 @@ func alignPartLimit(limit int) int {
 }
 
 func (m *Manager) fetchPart(ctx context.Context, api *tg.Client, task *store.Task, offset int64, limit int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var location tg.InputFileLocationClass
 	if strings.HasPrefix(task.FileKey, "photo:") {
 		location = &tg.InputPhotoFileLocation{
@@ -1734,38 +1133,35 @@ func (m *Manager) fetchPart(ctx context.Context, api *tg.Client, task *store.Tas
 		}
 	}
 	limit = alignPartLimit(limit)
-	for attempt := 0; ; attempt++ {
-		res, err := api.UploadGetFile(ctx, &tg.UploadGetFileRequest{
-			Location:     location,
-			Offset:       offset,
-			Limit:        limit,
-			CDNSupported: false, // direct parts keep resume offsets valid
-		})
-		if err != nil {
-			if wait, ok := telegram.AsFloodWait(err); ok && wait > 60*time.Second {
-				return nil, err // engine global pause + countdown
-			} else if wait, ok := telegram.AsFloodWait(err); ok && attempt < 5 {
-				m.logf("warn", "download", "触发 FLOOD_WAIT，等待 %s", wait)
-				select {
-				case <-time.After(wait):
-					continue
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-			}
-			return nil, err
+	if m.flooded() {
+		return nil, engine.ErrSourceNotReady
+	}
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	res, err := api.UploadGetFile(ctx, &tg.UploadGetFileRequest{
+		Location: location, Offset: offset, Limit: limit, CDNSupported: false,
+	})
+	if err != nil {
+		m.noteFlood(err)
+		if errors.Is(err, io.EOF) {
+			// Only an actual empty upload.file is end-of-file.
+			return nil, fmt.Errorf("connection closed: %v", err)
 		}
-		switch f := res.(type) {
-		case *tg.UploadFile:
-			if len(f.Bytes) == 0 {
-				return nil, io.EOF
-			}
-			return f.Bytes, nil
-		case *tg.UploadFileCDNRedirect:
-			return nil, errors.New("server returned CDN redirect; CDN download not supported in this build")
-		default:
-			return nil, fmt.Errorf("unexpected upload.getFile response %T", res)
+		if ctx.Err() == nil && errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("connection closed: %v", err)
 		}
+		return nil, err
+	}
+	switch f := res.(type) {
+	case *tg.UploadFile:
+		if len(f.Bytes) == 0 {
+			return nil, io.EOF
+		}
+		return f.Bytes, nil
+	case *tg.UploadFileCDNRedirect:
+		return nil, errors.New("server returned CDN redirect; CDN download not supported in this build")
+	default:
+		return nil, fmt.Errorf("unexpected upload.getFile response %T", res)
 	}
 }
 
@@ -1804,12 +1200,9 @@ func refreshTargets(task *store.Task) []refreshTarget {
 	// Bare-ID lookups only help Bot forwards (DM copy). For channel-sync
 	// / discussion tasks they search unrelated dialogs and only add RPC
 	// + flood risk, so skip them there.
-	if task.SourceKind != "channel" && task.SourceKind != "discussion" {
+	if task.RefreshMessageID == 0 && task.SourceKind != "channel" && task.SourceKind != "discussion" {
 		add(refreshTarget{"bot", "", 0, 0, task.MessageID})
 		add(refreshTarget{"user", "", 0, 0, task.MessageID})
-	}
-	if task.RefreshMessageID != 0 && task.RefreshMessageID != task.MessageID {
-		add(refreshTarget{task.RefreshOrigin, "", 0, 0, task.RefreshMessageID})
 	}
 	return out
 }
@@ -1824,6 +1217,13 @@ func matchMedia(msgs []tg.MessageClass, task *store.Task) (*MediaInfo, bool) {
 		}
 		info, ok := ExtractMedia(msg)
 		if !ok {
+			continue
+		}
+		if task.DocID != 0 && info.DocID != task.DocID {
+			continue
+		}
+		if (strings.HasPrefix(task.FileKey, "photo:") || strings.HasPrefix(task.FileKey, "doc:")) &&
+			strings.HasPrefix(task.FileKey, "photo:") != strings.HasPrefix(info.FileKey, "photo:") {
 			continue
 		}
 		if info.FileKey == task.FileKey || (task.DocID != 0 && info.DocID == task.DocID) {
@@ -1849,153 +1249,11 @@ func preferRefreshErr(prev, next error) error {
 	return next
 }
 
-// refreshFileRef refetches the original message to obtain a fresh
-// file_reference (they expire), updating the task in place and in DB.
-// Tries every refreshTarget, then a history scan of the source peer
-// (handles wrong/stale message IDs when the file is still recent).
-// refreshFileRefOpts: preferKind targets are tried first; refs in
-// exclude (already rejected by download) are skipped in favour of a
-// different reference from another path. If every path returns the
-// same reference, that candidate is still returned (changed=false)
-// with its account context applied, so the caller can retry it via a
-// different pool/account instead of declaring refresh failed.
-func (m *Manager) refreshFileRefOpts(ctx context.Context, task *store.Task, preferKind string, exclude [][]byte) (string, bool, error) {
-	// Serialize all refreshes: 16 concurrent downloads expiring together
-	// previously fired hundreds of RPCs and self-inflicted FLOOD_WAIT.
-	// Global lock = same-channel single-flight too.
-	m.refreshSemMu.Lock()
-	if m.refreshSem == nil {
-		m.refreshSem = make(chan struct{}, 1)
-	}
-	sem := m.refreshSem
-	m.refreshSemMu.Unlock()
-	select {
-	case sem <- struct{}{}:
-	case <-ctx.Done():
-		return "", false, ctx.Err()
-	}
-	defer func() { <-sem }()
-	// Throttle between refresh batches.
-	if d := 350*time.Millisecond - time.Since(m.refreshLast); d > 0 && !m.refreshLast.IsZero() {
-		select {
-		case <-time.After(d):
-		case <-ctx.Done():
-			return "", false, ctx.Err()
-		}
-	}
-	defer func() { m.refreshLast = time.Now() }()
-
-	var lastErr error
-	sameRef := false
-	type candidate struct {
-		info *MediaInfo
-		kind string
-		rt   refreshTarget
-	}
-	var sameCandidate *candidate
-	targets := refreshTargets(task)
-	if preferKind != "" {
-		sort.SliceStable(targets, func(i, j int) bool {
-			return targets[i].kind == preferKind && targets[j].kind != preferKind
-		})
-	}
-	refExcluded := func(ref []byte) bool {
-		if bytes.Equal(ref, task.FileRef) {
-			return true
-		}
-		for _, ex := range exclude {
-			if bytes.Equal(ref, ex) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, rt := range targets {
-		tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		info, usedKind, err := m.fetchMessageMedia(tctx, rt, task)
-		cancel()
-		if err != nil {
-			if _, ok := floodErr(err); ok {
-				m.logf("warn", "download", "刷新引用遇限流 %s: kind=%s peer=%s err=%v", task.FileName, rt.kind, rt.peerType, err)
-				return "", false, err
-			}
-			m.logf("warn", "download", "刷新引用路径失败 %s: kind=%s peer=%s chat=%d msg=%d err=%v", task.FileName, rt.kind, rt.peerType, rt.chatID, rt.messageID, err)
-			lastErr = preferRefreshErr(lastErr, err)
-			continue
-		}
-		if info != nil {
-			if refExcluded(info.FileRef) {
-				sameRef = true
-				if sameCandidate == nil {
-					sameCandidate = &candidate{info, usedKind, rt}
-				}
-				m.logf("warn", "download", "刷新引用未变化 %s: kind=%s peer=%s chat=%d msg=%d（返回已试引用，继续找不同引用）", task.FileName, rt.kind, rt.peerType, rt.chatID, rt.messageID)
-				lastErr = preferRefreshErr(lastErr, errors.New("refetch returned same expired file_reference via "+rt.kind))
-				continue
-			}
-			m.logf("info", "download", "刷新引用成功 %s: kind=%s peer=%s chat=%d msg=%d", task.FileName, rt.kind, rt.peerType, rt.chatID, rt.messageID)
-			return usedKind, true, m.applyRefreshed(task, info, usedKind, rt)
-		}
-	}
-	// History fallback:定向扩大窗口，按 DocID 匹配，记录扫描范围。
-	if task.PeerType != "" && task.DocID != 0 {
-		kind := task.Origin
-		if task.PeerType == "channel" {
-			kind = "user"
-		}
-		if api := m.apiFor(kind); api != nil {
-			hash := m.resolveAccessHash(ctx, api, task.PeerType, task.ChatID, task.AccessHash)
-			peer := InputPeer(task.PeerType, task.ChatID, hash)
-			offsets := []int{task.MessageID + 1, 0}
-			for back := 100; back <= 500 && task.MessageID-back > 0; back += 100 {
-				offsets = append(offsets, task.MessageID-back+1)
-			}
-			m.logf("info", "download", "刷新引用历史扫描 %s: kind=%s chat=%d offsets=%v doc=%d", task.FileName, kind, task.ChatID, offsets, task.DocID)
-			for _, offsetID := range offsets {
-				res, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, OffsetID: offsetID, Limit: 100})
-				if err != nil && isChannelInvalid(err) && task.PeerType == "channel" {
-					if fresh, ok := m.freshChannelHash(ctx, task.ChatID, ""); ok && fresh != hash {
-						hash = fresh
-						peer = InputPeer(task.PeerType, task.ChatID, hash)
-						res, err = api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, OffsetID: offsetID, Limit: 100})
-					}
-				}
-				if err != nil {
-					if _, ok := floodErr(err); ok {
-						return "", false, err
-					}
-					m.logf("warn", "download", "刷新引用历史扫描失败 %s: kind=%s chat=%d offset=%d err=%v", task.FileName, kind, task.ChatID, offsetID, err)
-					lastErr = preferRefreshErr(lastErr, err)
-					continue
-				}
-				msgs := messagesOf(res)
-				if info, ok := matchMedia(msgs, task); ok {
-					if bytes.Equal(info.FileRef, task.FileRef) {
-						sameRef = true
-						continue
-					}
-					m.logf("info", "download", "刷新引用成功（历史扫描） %s: kind=%s chat=%d offset=%d scanned=%d", task.FileName, kind, task.ChatID, offsetID, len(msgs))
-					rt := refreshTarget{kind, task.PeerType, task.ChatID, hash, task.MessageID}
-					return kind, true, m.applyRefreshed(task, info, kind, rt)
-				}
-				m.logf("info", "download", "刷新引用历史扫描未命中 %s: offset=%d scanned=%d", task.FileName, offsetID, len(msgs))
-			}
-		}
-	}
-	if sameCandidate != nil {
-		m.logf("warn", "download", "刷新只拿到同一引用 %s: kind=%s（交调用方换池/换账号重试）", task.FileName, sameCandidate.kind)
-		return sameCandidate.kind, false, m.applyRefreshed(task, sameCandidate.info, sameCandidate.kind, sameCandidate.rt)
-	}
-	if sameRef && lastErr == nil {
-		lastErr = errors.New("refetch returned same expired file_reference on all paths")
-	}
-	if lastErr != nil {
-		return "", false, fmt.Errorf("original message not found for file reference refresh (last error: %v)", lastErr)
-	}
-	return "", false, errors.New("original message not found for file reference refresh")
-}
-
 func (m *Manager) applyRefreshed(task *store.Task, info *MediaInfo, usedKind string, rt refreshTarget) error {
+	if task.Downloaded > 0 && ((task.Size > 0 && info.Size > 0 && task.Size != info.Size) ||
+		(task.ThumbSize != "" && info.ThumbSize != "" && task.ThumbSize != info.ThumbSize)) {
+		return errors.New("媒体大小或图片规格已变更，保留原断点以免拼接不同文件")
+	}
 	task.FileRef = info.FileRef
 	if info.DocID != 0 {
 		task.DocID = info.DocID
@@ -2024,80 +1282,6 @@ func (m *Manager) applyRefreshed(task *store.Task, info *MediaInfo, usedKind str
 		task.RefreshMessageID = rt.messageID
 	}
 	return m.st.UpdateTaskMedia(*task)
-}
-
-// fetchMessageMedia refetches one message via one target; (nil, nil)
-// means the message was empty/not matching, try the next target.
-func (m *Manager) fetchMessageMedia(ctx context.Context, rt refreshTarget, task *store.Task) (*MediaInfo, string, error) {
-	kind := rt.kind
-	if rt.peerType == "channel" && kind != "user" && m.apiFor("user") != nil {
-		kind = "user" // Bot usually is not a channel member
-	}
-	api := m.apiFor(kind)
-	if api == nil {
-		if altKind := map[string]string{"user": "bot", "bot": "user"}[kind]; m.apiFor(altKind) != nil && rt.peerType != "channel" {
-			api = m.apiFor(altKind)
-			kind = altKind
-		} else {
-			return nil, kind, errors.New(m.clientDiag(kind))
-		}
-	}
-	var msgs []tg.MessageClass
-	switch rt.peerType {
-	case "channel":
-		hash := m.resolveAccessHash(ctx, api, rt.peerType, rt.chatID, rt.accessHash)
-		getMsgs := func(h int64) (tg.MessagesMessagesClass, error) {
-			return api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
-				Channel: &tg.InputChannel{ChannelID: UnmarkChannelID(rt.chatID), AccessHash: h},
-				ID:      []tg.InputMessageClass{&tg.InputMessageID{ID: rt.messageID}},
-			})
-		}
-		res, err := getMsgs(hash)
-		if err != nil && isChannelInvalid(err) {
-			// Stored hash missing/stale (legacy migration, discussion
-			// group, bot-context hash): resolve the peer afresh and retry.
-			if fresh, ok := m.freshChannelHash(ctx, rt.chatID, ""); ok && fresh != hash {
-				res, err = getMsgs(fresh)
-			}
-		}
-		if err != nil {
-			return nil, kind, err
-		}
-		msgs = messagesOf(res)
-	case "chat", "user":
-		// messages.getMessages by bare ID only searches the account's
-		// non-channel dialogs; also scan that dialog's history window.
-		res, err := api.MessagesGetMessages(ctx,
-			[]tg.InputMessageClass{&tg.InputMessageID{ID: rt.messageID}})
-		if err == nil {
-			msgs = messagesOf(res)
-		}
-		if _, ok := matchMedia(msgs, task); !ok {
-			hash := m.resolveAccessHash(ctx, api, rt.peerType, rt.chatID, rt.accessHash)
-			hres, herr := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
-				Peer: InputPeer(rt.peerType, rt.chatID, hash), OffsetID: rt.messageID + 1, Limit: 20,
-			})
-			if herr == nil {
-				msgs = append(msgs, messagesOf(hres)...)
-			} else if err == nil {
-				err = herr
-			}
-		}
-		if err != nil && len(msgs) == 0 {
-			return nil, kind, err
-		}
-	default: // bare ID
-		res, err := api.MessagesGetMessages(ctx,
-			[]tg.InputMessageClass{&tg.InputMessageID{ID: rt.messageID}})
-		if err != nil {
-			return nil, kind, err
-		}
-		msgs = messagesOf(res)
-	}
-	if info, ok := matchMedia(msgs, task); ok {
-		return info, kind, nil
-	}
-	return nil, kind, errors.New(diagnoseMiss(msgs, task))
 }
 
 // diagnoseMiss explains why refetch found no matching media, so logs
@@ -2144,15 +1328,15 @@ func isChannelInvalid(err error) bool {
 // (authoritative for private channels the account joined), then
 // channels.getChannels. On success the hash is persisted back to the
 // source/discussion record so later calls stop failing.
-func (m *Manager) freshChannelHash(ctx context.Context, chatID int64, username string) (int64, bool) {
+func (m *Manager) freshChannelHash(ctx context.Context, chatID int64, username string) (int64, error) {
 	m.hashCacheMu.Lock()
 	if e, ok := m.hashCache[chatID]; ok && time.Since(e.at) < 10*time.Minute {
 		m.hashCacheMu.Unlock()
-		return e.hash, true
+		return e.hash, nil
 	}
 	m.hashCacheMu.Unlock()
-	h, ok := m.freshChannelHashUncached(ctx, chatID, username)
-	if ok {
+	h, err := m.freshChannelHashUncached(ctx, chatID, username)
+	if err == nil && h != 0 {
 		m.hashCacheMu.Lock()
 		if m.hashCache == nil {
 			m.hashCache = map[int64]hashCacheEntry{}
@@ -2160,13 +1344,13 @@ func (m *Manager) freshChannelHash(ctx context.Context, chatID int64, username s
 		m.hashCache[chatID] = hashCacheEntry{h, time.Now()}
 		m.hashCacheMu.Unlock()
 	}
-	return h, ok
+	return h, err
 }
 
-func (m *Manager) freshChannelHashUncached(ctx context.Context, chatID int64, username string) (int64, bool) {
+func (m *Manager) freshChannelHashUncached(ctx context.Context, chatID int64, username string) (int64, error) {
 	api := m.apiFor("user")
 	if api == nil {
-		return 0, false
+		return 0, nil
 	}
 	if username == "" {
 		if src, err := m.st.GetSourceByChat(chatID); err == nil && src != nil {
@@ -2179,18 +1363,22 @@ func (m *Manager) freshChannelHashUncached(ctx context.Context, chatID int64, us
 			for _, c := range res.Chats {
 				if ch, ok := c.(*tg.Channel); ok && MarkChannelID(ch.ID) == chatID && ch.AccessHash != 0 {
 					m.st.UpdateSourceAccessHash(chatID, ch.AccessHash, username)
-					return ch.AccessHash, true
+					return ch.AccessHash, nil
 				}
 			}
+		} else if _, flood := floodErr(err); flood {
+			return 0, err
 		}
 	}
-	if dialogs, err := m.ListDialogs(ctx); err == nil {
+	if dialogs, err := m.listDialogs(ctx, false); err == nil {
 		for _, d := range dialogs {
 			if d.ChatID == chatID && d.AccessHash != 0 {
 				m.st.UpdateSourceAccessHash(chatID, d.AccessHash, d.Username)
-				return d.AccessHash, true
+				return d.AccessHash, nil
 			}
 		}
+	} else if _, flood := floodErr(err); flood {
+		return 0, err
 	}
 	if res, err := api.ChannelsGetChannels(ctx, []tg.InputChannelClass{
 		&tg.InputChannel{ChannelID: UnmarkChannelID(chatID), AccessHash: 0},
@@ -2198,16 +1386,17 @@ func (m *Manager) freshChannelHashUncached(ctx context.Context, chatID int64, us
 		for _, c := range res.GetChats() {
 			if ch, ok := c.(*tg.Channel); ok && MarkChannelID(ch.ID) == chatID && ch.AccessHash != 0 {
 				m.st.UpdateSourceAccessHash(chatID, ch.AccessHash, ch.Username)
-				return ch.AccessHash, true
+				return ch.AccessHash, nil
 			}
 		}
+	} else if _, flood := floodErr(err); flood {
+		return 0, err
 	}
-	return 0, false
+	return 0, nil
 }
 
 // resolveAccessHash fills a missing peer access hash from the source
-// record, the parent source's discussion record, then fresh peer
-// resolution. A non-zero stored hash is returned as-is; callers retry
+// record or the parent source's discussion record. Callers retry
 // with freshChannelHash when Telegram rejects it (CHANNEL_INVALID).
 func (m *Manager) resolveAccessHash(ctx context.Context, api *tg.Client, peerType string, chatID, hash int64) int64 {
 	if hash != 0 {
@@ -2218,11 +1407,6 @@ func (m *Manager) resolveAccessHash(ctx context.Context, api *tg.Client, peerTyp
 	}
 	if parent, err := m.st.GetSourceByDiscussion(chatID); err == nil && parent != nil && parent.DiscussionAccessHash != 0 {
 		return parent.DiscussionAccessHash
-	}
-	if peerType == "channel" {
-		if fresh, ok := m.freshChannelHash(ctx, chatID, ""); ok {
-			return fresh
-		}
 	}
 	return hash
 }
@@ -2513,7 +1697,7 @@ func (m *Manager) RefreshDiscussion(ctx context.Context, src store.Source) {
 	if err != nil && isChannelInvalid(err) {
 		// Legacy/migrated sources may carry a missing or bot-context
 		// access hash: resolve the peer on the user account and retry.
-		if fresh, ok := m.freshChannelHash(ctx, src.ChatID, src.Username); ok && fresh != hash {
+		if fresh, resolveErr := m.freshChannelHash(ctx, src.ChatID, src.Username); resolveErr == nil && fresh != 0 && fresh != hash {
 			res, err = getFull(fresh)
 		}
 	}

@@ -61,7 +61,6 @@ type Engine struct {
 	breakerTold  bool
 	floodUntil   time.Time
 	floodSince   time.Time
-	floodTold    bool
 	suspended    bool // re-login in progress: queue paused, no failures
 }
 
@@ -106,9 +105,9 @@ func IsConnDeadError(err error) bool {
 		return false
 	}
 	s := err.Error()
-	for _, k := range []string{"connection dead", "DC is closed", "client already closed", "engine was closed",
+	for _, k := range []string{"connection dead", "DC is closed", "DC closed", "client already closed", "engine was closed",
 		"session closed", "connection closed", "use of closed network connection",
-		"connection reset", "broken pipe", "i/o timeout",
+		"connection reset", "broken pipe", "i/o timeout", "context deadline exceeded",
 		"no such host", "proxy CONNECT", "dial proxy", "EOF"} {
 		if strings.Contains(s, k) {
 			return true
@@ -117,7 +116,7 @@ func IsConnDeadError(err error) bool {
 	return false
 }
 
-var floodWaitRe = regexp.MustCompile(`FLOOD_WAIT[^0-9]*(\d+)`)
+var floodWaitRe = regexp.MustCompile(`FLOOD(?:_PREMIUM)?_WAIT[_ (]*(\d+)`)
 
 // ParseFloodWait extracts the wait seconds from a FLOOD_WAIT error.
 func ParseFloodWait(err error) (time.Duration, bool) {
@@ -128,11 +127,11 @@ func ParseFloodWait(err error) (time.Duration, bool) {
 	if m == nil {
 		return 0, false
 	}
-	n, e := strconv.Atoi(m[1])
-	if e != nil || n <= 0 {
+	n, e := strconv.ParseInt(m[1], 10, 64)
+	if e != nil || n > int64((1<<63-1)/time.Second) {
 		return 0, false
 	}
-	return time.Duration(n) * time.Second, true
+	return time.Duration(max(n, 1)) * time.Second, true
 }
 
 // SuspendDownloads pauses the whole queue immediately (re-login): running
@@ -155,14 +154,15 @@ func (e *Engine) ResumeDownloads() {
 }
 
 const (
-	maxAutoAttempts = 5 // per task, then it stays failed
+	maxAutoAttempts = 3 // consecutive transient failures without a complete part
 	breakerTrip     = 3 // consecutive conn-dead failures
 	breakerCooldown = 60 * time.Second
 )
 
 type runState struct {
-	cancel context.CancelFunc
-	task   store.Task
+	cancel     context.CancelFunc
+	task       store.Task // owned by download, including mutable Telegram references
+	downloaded int64      // protected by Engine.mu, like speed
 	// speed tracking
 	lastBytes int64
 	lastTime  time.Time
@@ -210,9 +210,7 @@ func (e *Engine) ResetBreaker() {
 	e.breakerUntil = time.Time{}
 	e.breakerTold = false
 	e.lastConnErr = ""
-	e.floodUntil = time.Time{}
-	e.floodSince = time.Time{}
-	e.floodTold = false
+	// Reconnecting doesn't shorten a server-mandated wait.
 	e.suspended = false
 	e.mu.Unlock()
 	e.Wake()
@@ -276,7 +274,7 @@ func (e *Engine) decorate(t *store.Task) {
 	e.mu.Lock()
 	if rs, ok := e.running[t.ID]; ok {
 		t.SpeedBps = rs.speed
-		t.Downloaded = rs.task.Downloaded
+		t.Downloaded = rs.downloaded
 		if t.Size > 0 {
 			t.Percent = float64(t.Downloaded) * 100 / float64(t.Size)
 		}
@@ -414,11 +412,10 @@ func (e *Engine) Enqueue(req EnqueueRequest) (*store.Task, error) {
 			if !req.Force {
 				return existing, nil
 			}
-			_ = e.st.SetTaskStatus(existing.ID, store.StatusQueued, "")
-			updated, _ := e.st.GetTask(existing.ID)
-			e.emitTask(updated)
-			e.Wake()
-			return updated, nil
+			if err := e.Resume(existing.ID); err != nil {
+				return nil, err
+			}
+			return e.st.GetTask(existing.ID)
 		}
 	}
 	// Dedup.
@@ -544,7 +541,7 @@ func (e *Engine) schedule(ctx context.Context) {
 	}
 	for _, t := range queued {
 		e.mu.Lock()
-		if len(e.running) >= limit {
+		if len(e.running) >= limit || e.suspended || time.Now().Before(e.floodUntil) || time.Now().Before(e.breakerUntil) {
 			e.mu.Unlock()
 			break
 		}
@@ -553,31 +550,41 @@ func (e *Engine) schedule(ctx context.Context) {
 			continue
 		}
 		taskCtx, cancel := context.WithCancel(ctx)
-		rs := &runState{cancel: cancel, task: t, lastBytes: t.Downloaded, lastTime: time.Now()}
+		rs := &runState{cancel: cancel, task: t, downloaded: t.Downloaded}
 		e.running[t.ID] = rs
 		e.mu.Unlock()
 		go e.download(taskCtx, rs)
 	}
 }
 
-// download performs one task: resume from .part, fetch parts sequentially
+// download performs one task: resume from .part, write parts sequentially
 // (part size configurable), persist progress, rename on completion.
 func (e *Engine) download(ctx context.Context, rs *runState) {
 	t := rs.task
 	defer func() {
+		rs.cancel()
 		e.mu.Lock()
 		delete(e.running, t.ID)
 		e.mu.Unlock()
 		e.Wake()
 	}()
-	if err := e.st.SetTaskStatus(t.ID, store.StatusDownloading, ""); err != nil {
+	started, err := e.st.StartQueued(t.ID)
+	if err != nil {
 		e.logf("error", "error", "更新任务状态失败: %v", err)
 		return
 	}
+	if !started {
+		return
+	}
 	t.Status = store.StatusDownloading
+	rs.task.Status = t.Status
 	e.emitTask(&t)
 
-	err := e.downloadInner(ctx, rs)
+	err = e.downloadInner(ctx, rs)
+	wait, flood := ParseFloodWait(err)
+	if flood {
+		e.pauseForFlood(wait)
+	}
 	// Re-read status: pause/cancel set it before canceling ctx.
 	current, _ := e.st.GetTask(t.ID)
 	if current != nil && (current.Status == store.StatusPaused || current.Status == store.StatusCanceled) {
@@ -585,48 +592,22 @@ func (e *Engine) download(ctx context.Context, rs *runState) {
 		return
 	}
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			// Shutdown or cancel without status change: requeue for resume.
-			_ = e.st.SetTaskStatus(t.ID, store.StatusQueued, "")
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			_ = e.st.RequeueWithoutAttempt(t.ID, "")
 			return
 		}
-		attempts := t.Attempts + 1 // attempts increments when download starts
-		if cur, _ := e.st.GetTask(t.ID); cur != nil {
-			attempts = cur.Attempts
+		attempts := t.Attempts + 1
+		if current != nil {
+			attempts = current.Attempts
 		}
-		if errors.Is(err, ErrSourceNotReady) {
-			_ = e.st.RequeueWithoutAttempt(t.ID, "等待账号连接恢复")
+		if flood || (errors.Is(err, ErrSourceNotReady) && e.Health().FloodWait) {
+			_ = e.st.RequeueWithoutAttempt(t.ID, "Telegram 限流，等待恢复")
 			q, _ := e.st.GetTask(t.ID)
 			e.emitTask(q)
 			return
 		}
-		if wait, ok := ParseFloodWait(err); ok {
-			// Global rate limit: pause everything until it expires,
-			// interrupt other running downloads, count nothing failed.
-			e.mu.Lock()
-			now := time.Now()
-			until := now.Add(wait)
-			if !now.Before(e.floodUntil) {
-				e.floodSince = now // new flood episode
-			}
-			if until.After(e.floodUntil) {
-				e.floodUntil = until
-			}
-			told := e.floodTold
-			e.floodTold = true
-			for id, rs := range e.running {
-				if id != t.ID {
-					rs.cancel()
-				}
-			}
-			e.mu.Unlock()
-			if !told {
-				e.logf("warn", "download", "Telegram 限流 FLOOD_WAIT，全部下载暂停至 %s 后自动恢复，不计失败", until.Format("15:04:05"))
-				if e.notify != nil {
-					e.notify("warn", "Telegram 限流", fmt.Sprintf("FLOOD_WAIT，全部下载已暂停，%s 后自动恢复。", until.Format("15:04:05")))
-				}
-			}
-			_ = e.st.RequeueWithoutAttempt(t.ID, "Telegram 限流，等待恢复")
+		if errors.Is(err, ErrSourceNotReady) {
+			_ = e.st.RequeueAfter(t.ID, "等待账号连接恢复", 5*time.Second, false)
 			q, _ := e.st.GetTask(t.ID)
 			e.emitTask(q)
 			return
@@ -656,18 +637,11 @@ func (e *Engine) download(ctx context.Context, rs *runState) {
 			q, _ := e.st.GetTask(t.ID)
 			e.emitTask(q)
 			return
-		} else if attempts < 3 && isTransient(err) {
+		}
+		if attempts < maxAutoAttempts && isTransient(err) {
 			backoff := time.Duration(1<<attempts) * 2 * time.Second
 			e.logf("warn", "download", "下载暂时失败 %s（第 %d 次），%s 后重试: %v", t.FileName, attempts, backoff, err)
-			select {
-			case <-time.After(backoff):
-			case <-ctx.Done():
-			}
-			if cur, _ := e.st.GetTask(t.ID); cur != nil &&
-				(cur.Status == store.StatusPaused || cur.Status == store.StatusCanceled) {
-				return
-			}
-			_ = e.st.SetTaskStatus(t.ID, store.StatusQueued, "等待重试: "+err.Error())
+			_ = e.st.RequeueAfter(t.ID, "等待重试: "+err.Error(), backoff, true)
 			q, _ := e.st.GetTask(t.ID)
 			e.emitTask(q)
 			e.Wake()
@@ -690,6 +664,28 @@ func (e *Engine) download(ctx context.Context, rs *runState) {
 	// Success path already finalized inside downloadInner.
 	done, _ := e.st.GetTask(t.ID)
 	e.emitTask(done)
+}
+
+// Let other in-flight parts finish and checkpoint. The scheduler and each
+// download loop stop before starting another part, even for short waits.
+func (e *Engine) pauseForFlood(wait time.Duration) {
+	now := time.Now()
+	e.mu.Lock()
+	first := !now.Before(e.floodUntil)
+	if first {
+		e.floodSince = now
+	}
+	if until := now.Add(wait); until.After(e.floodUntil) {
+		e.floodUntil = until
+	}
+	until := e.floodUntil
+	e.mu.Unlock()
+	if first {
+		e.logf("warn", "download", "Telegram 限流 FLOOD_WAIT，暂停新分片至 %s 后自动恢复，不计失败", until.Format("15:04:05"))
+		if e.notify != nil {
+			e.notify("warn", "Telegram 限流", fmt.Sprintf("FLOOD_WAIT，下载暂停，%s 后自动恢复。", until.Format("15:04:05")))
+		}
+	}
 }
 
 func (e *Engine) downloadInner(ctx context.Context, rs *runState) error {
@@ -732,17 +728,21 @@ func (e *Engine) downloadInner(ctx context.Context, rs *runState) error {
 		return err
 	}
 	t.Downloaded = offset
+	startOffset := offset
 	rs.lastBytes = offset
 	rs.lastTime = time.Now()
 	_ = e.st.UpdateTaskProgress(t.ID, offset)
 
 	e.mu.Lock()
+	rs.downloaded = offset
 	src := e.src
 	e.mu.Unlock()
 	if src == nil {
 		return ErrSourceNotReady
 	}
 
+	reader := partReader{engine: e, src: src}
+	defer reader.close()
 	lastPersist := time.Now()
 	for t.Size == 0 || offset < t.Size {
 		if err := ctx.Err(); err != nil {
@@ -755,7 +755,7 @@ func (e *Engine) downloadInner(ctx context.Context, rs *runState) error {
 		// with LIMIT_INVALID at 85-97%. Always request a full part;
 		// the server returns only the remaining bytes for the tail.
 		limit := partSize
-		data, err := src.Fetch(ctx, t, offset, limit)
+		data, err := reader.next(ctx, t, offset, limit)
 		if errors.Is(err, io.EOF) && len(data) == 0 {
 			break
 		}
@@ -769,14 +769,28 @@ func (e *Engine) downloadInner(ctx context.Context, rs *runState) error {
 		if t.Size > 0 && offset+int64(len(data)) > t.Size {
 			data = data[:t.Size-offset] // never write past expected size
 		}
+		if len(data) < limit && t.Size > 0 && offset+int64(len(data)) < t.Size {
+			// A partial response isn't a new checkpoint. Retry the entire part.
+			_ = e.st.UpdateTaskProgress(t.ID, offset)
+			return fmt.Errorf("short read at %d/%d", offset, t.Size)
+		}
 		if _, err := f.Write(data); err != nil {
 			return err
 		}
 		offset += int64(len(data))
 		t.Downloaded = offset
+		if offset == startOffset+int64(limit) && t.Attempts > 0 {
+			// Retry budget counts consecutive failures at the same checkpoint.
+			if err := e.st.AdvanceCheckpoint(t.ID, offset); err != nil {
+				return err
+			}
+		}
 		// Speed (EWMA over ~1s windows).
+		e.mu.Lock()
+		rs.downloaded = offset
 		now := time.Now()
-		if dt := now.Sub(rs.lastTime).Seconds(); dt >= 0.5 {
+		dt := now.Sub(rs.lastTime).Seconds()
+		if dt >= 0.5 {
 			inst := float64(offset-rs.lastBytes) / dt
 			if rs.speed == 0 {
 				rs.speed = inst
@@ -785,16 +799,14 @@ func (e *Engine) downloadInner(ctx context.Context, rs *runState) error {
 			}
 			rs.lastBytes = offset
 			rs.lastTime = now
+		}
+		e.mu.Unlock()
+		if dt >= 0.5 {
 			e.emitTask(t)
 		}
 		if time.Since(lastPersist) > 2*time.Second {
 			_ = e.st.UpdateTaskProgress(t.ID, offset)
 			lastPersist = time.Now()
-		}
-		if int64(len(data)) < int64(limit) && t.Size > 0 && offset < t.Size {
-			// Short read before expected end: treat as error so retry resumes.
-			_ = e.st.UpdateTaskProgress(t.ID, offset)
-			return fmt.Errorf("short read at %d/%d", offset, t.Size)
 		}
 	}
 	if t.Size > 0 && offset < t.Size {
@@ -864,8 +876,12 @@ func (e *Engine) Resume(id int64) error {
 	default:
 		return fmt.Errorf("task is %s, cannot resume", t.Status)
 	}
-	_ = e.st.ResetTaskAttempts(id)
-	_ = e.st.SetTaskStatus(id, store.StatusQueued, "")
+	if err := e.st.ResetTaskAttempts(id); err != nil {
+		return err
+	}
+	if err := e.st.SetTaskStatus(id, store.StatusQueued, ""); err != nil {
+		return err
+	}
 	updated, _ := e.st.GetTask(id)
 	e.emitTask(updated)
 	e.Wake()
@@ -919,7 +935,7 @@ func (e *Engine) Prioritize(id int64) error {
 		return err
 	}
 	if t.Status == store.StatusPaused || t.Status == store.StatusFailed {
-		_ = e.st.SetTaskStatus(id, store.StatusQueued, "")
+		return e.Resume(id)
 	}
 	updated, _ := e.st.GetTask(id)
 	e.emitTask(updated)

@@ -26,6 +26,12 @@ type DialogInfo struct {
 // follows core.telegram.org/api/offsets: offset_date/offset_id/offset_peer
 // from the last dialog's top message.
 func (m *Manager) ListDialogs(ctx context.Context) ([]DialogInfo, error) {
+	return m.listDialogs(ctx, true)
+}
+
+// Download recovery must surface a rate limit immediately, without
+// sleeping inside a peer lookup and then trying another RPC.
+func (m *Manager) listDialogs(ctx context.Context, waitFlood bool) ([]DialogInfo, error) {
 	api := m.apiFor("user")
 	if api == nil {
 		return nil, errors.New("用户账号未登录，无法同步频道")
@@ -45,7 +51,7 @@ func (m *Manager) ListDialogs(ctx context.Context) ([]DialogInfo, error) {
 			if err == nil {
 				break
 			}
-			if wait, ok := telegram.AsFloodWait(err); ok {
+			if wait, ok := telegram.AsFloodWait(err); ok && waitFlood {
 				select {
 				case <-time.After(wait):
 					continue

@@ -50,7 +50,7 @@ type Settings struct {
 	ScanDefaultFixed      bool            `json:"scan_default_fixed,omitempty"` // 0.1.1: old default back-scan 500 reset once
 	MigrationPending      bool            `json:"migration_pending"`            // imported session not yet activated (old container still running)
 	ChunkSizeKB           int             `json:"chunk_size_kb"`                // download part size, default 512
-	PartThreads           int             `json:"part_threads"`                 // reserved: parallel parts per file (currently sequential parts, see README)
+	PartThreads           int             `json:"part_threads"`                 // reserved: read-ahead is automatic, see README
 }
 
 func DefaultSettings() Settings {
@@ -332,6 +332,7 @@ func (s *Store) migrate() error {
 	}
 	// Columns added after first release: ALTER existing DBs in place.
 	for col, ddl := range map[string]string{
+		"retry_at":            "INTEGER NOT NULL DEFAULT 0",
 		"refresh_origin":      "TEXT NOT NULL DEFAULT ''",
 		"refresh_peer_type":   "TEXT NOT NULL DEFAULT ''",
 		"refresh_chat_id":     "INTEGER NOT NULL DEFAULT 0",
@@ -816,9 +817,10 @@ func (s *Store) ListTasks(f TaskFilter) ([]Task, int, error) {
 	return out, total, rows.Err()
 }
 
-// NextQueued returns up to n queued tasks in scheduling order.
+// NextQueued skips tasks in backoff so one unavailable DC cannot starve
+// other tasks or make the scheduler repeatedly open/truncate a .part.
 func (s *Store) NextQueued(n int) ([]Task, error) {
-	rows, err := s.db.Query(`SELECT `+taskCols+` FROM tasks WHERE status='queued' ORDER BY priority DESC, id ASC LIMIT ?`, n)
+	rows, err := s.db.Query(`SELECT `+taskCols+` FROM tasks WHERE status='queued' AND retry_at<=? ORDER BY priority DESC, id ASC LIMIT ?`, time.Now().UnixMilli(), n)
 	if err != nil {
 		return nil, err
 	}
@@ -841,6 +843,28 @@ func (s *Store) UpdateTaskProgress(id, downloaded int64) error {
 	return err
 }
 
+// AdvanceCheckpoint forgets previous failures after new full-part progress,
+// leaving the current attempt counted until it completes or is requeued.
+func (s *Store) AdvanceCheckpoint(id, downloaded int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE tasks SET downloaded=?, attempts=1 WHERE id=? AND status='downloading'`, downloaded, id)
+	return err
+}
+
+// StartQueued claims a scheduled task only while it is still queued.
+func (s *Store) StartQueued(id int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`UPDATE tasks SET status='downloading', error='', started_at=?, attempts=attempts+1
+		WHERE id=? AND status='queued' AND retry_at<=?`, now(), id, time.Now().UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 func (s *Store) SetTaskStatus(id int64, status, errMsg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -853,7 +877,7 @@ func (s *Store) SetTaskStatus(id int64, status, errMsg string) error {
 		_, err := s.db.Exec(`UPDATE tasks SET status=?, error=?, finished_at=? WHERE id=?`, status, errMsg, t, id)
 		return err
 	default:
-		_, err := s.db.Exec(`UPDATE tasks SET status=?, error=? WHERE id=?`, status, errMsg, id)
+		_, err := s.db.Exec(`UPDATE tasks SET status=?, error=?, retry_at=0 WHERE id=?`, status, errMsg, id)
 		return err
 	}
 }
@@ -862,9 +886,17 @@ func (s *Store) SetTaskStatus(id int64, status, errMsg string) error {
 // increment from its download start (connection-layer failures must not
 // consume the per-file retry budget).
 func (s *Store) RequeueWithoutAttempt(id int64, errMsg string) error {
+	return s.RequeueAfter(id, errMsg, 0, false)
+}
+
+// RequeueAfter only moves a still-running task. A concurrent pause,
+// cancellation or manual retry takes precedence.
+func (s *Store) RequeueAfter(id int64, errMsg string, delay time.Duration, countAttempt bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE tasks SET status='queued', error=?, attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END WHERE id=?`, errMsg, id)
+	_, err := s.db.Exec(`UPDATE tasks SET status='queued', error=?, retry_at=?,
+		attempts=CASE WHEN ? THEN attempts ELSE MAX(0,attempts-1) END
+		WHERE id=? AND status='downloading'`, errMsg, time.Now().Add(delay).UnixMilli(), countAttempt, id)
 	return err
 }
 
@@ -905,10 +937,12 @@ func (s *Store) UpdateTaskMedia(t Task) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`UPDATE tasks SET file_ref=?, doc_access_hash=?, dc_id=?,
+		doc_id=CASE WHEN ?<>0 THEN ? ELSE doc_id END, thumb_size=CASE WHEN ?<>'' THEN ? ELSE thumb_size END,
 		size=CASE WHEN ?>0 THEN ? ELSE size END, origin=CASE WHEN ?<>'' THEN ? ELSE origin END,
 		refresh_origin=?, refresh_peer_type=?, refresh_chat_id=?, refresh_access_hash=?, refresh_message_id=?
 		WHERE id=?`,
-		t.FileRef, t.DocAccessHash, t.DCID, t.Size, t.Size, t.Origin, t.Origin,
+		t.FileRef, t.DocAccessHash, t.DCID, t.DocID, t.DocID, t.ThumbSize, t.ThumbSize,
+		t.Size, t.Size, t.Origin, t.Origin,
 		t.RefreshOrigin, t.RefreshPeerType, t.RefreshChatID, t.RefreshAccessHash, t.RefreshMessageID, t.ID)
 	return err
 }
@@ -925,7 +959,7 @@ func (s *Store) DeleteTask(id int64) error {
 func (s *Store) ResetInterrupted() (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.Exec(`UPDATE tasks SET status='queued' WHERE status='downloading'`)
+	res, err := s.db.Exec(`UPDATE tasks SET status='queued', attempts=MAX(0,attempts-1) WHERE status='downloading'`)
 	if err != nil {
 		return 0, err
 	}
