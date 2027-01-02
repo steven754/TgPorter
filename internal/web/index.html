@@ -228,7 +228,7 @@ function demoData(){
     overview:{configured:true,userAccount:{loggedIn:true,name:"Mary",username:"@mary",sessionOk:true},
       bot:{loggedIn:true,username:"@fn_tg_saver_bot"},proxy:{enabled:true,type:"http",ok:true},
       today:{count:23,bytes:8.6e9,failed:1},sources:{total:5,enabled:5,disabled:0},
-      storage:{usedBytes:412e9,freeBytes:1.9e12,path:"/vol3/1000/4T/video/tg"},
+      storage:{usedBytes:412e9,freeBytes:1.9e12,path:"/vol1/1000/video/tg"},
       concurrency:{active:3,limit:16},totalSpeed:86e6,
       notifications:[
         {id:1,type:"download",title:"来源频道 A 新增 3 个视频已保存",time:now-36e5,read:false,channel:"已推送企业微信"},
@@ -245,11 +245,11 @@ function demoData(){
       {id:8,fileName:"1 (1).mp4",source:"来源频道 D",type:"video",status:"completed",totalBytes:1.1e9,downloadedBytes:1.1e9,finishedAt:now-38*6e4},
       {id:9,fileName:"55.mp4",source:"来源频道 A",type:"video",status:"skipped",totalBytes:0,downloadedBytes:0,finishedAt:now-3*36e5,error:"去重库命中，已跳过"}],
     sources:[
-      {id:1,name:"来源频道 A",kind:"频道",enabled:true,saveDir:"/vol3/1000/4T/video/tg/来源频道 A",types:["video","image"],maxFileMB:0,todayCount:9,link:"https://t.me/example_a"},
-      {id:2,name:"来源频道 B",kind:"频道",enabled:true,saveDir:"/vol3/1000/4T/video/tg/来源频道 B",types:["video"],maxFileMB:0,todayCount:6,link:"https://t.me/example_b"},
-      {id:3,name:"来源频道 C",kind:"群组",enabled:true,saveDir:"/vol3/1000/4T/video/tg/来源频道 C",types:["image","file"],maxFileMB:500,todayCount:18,link:"https://t.me/example_c"},
-      {id:4,name:"来源频道 D",kind:"频道",enabled:true,saveDir:"/vol3/1000/4T/video/tg/来源频道 D",types:["video","image","audio","file"],maxFileMB:0,todayCount:2,link:"https://t.me/example_d"},
-      {id:5,name:"来源频道 E",kind:"频道",enabled:false,saveDir:"/vol3/1000/4T/video/tg/来源频道 E",types:["video"],maxFileMB:2048,todayCount:0,link:"https://t.me/example_e"}],
+      {id:1,name:"来源频道 A",kind:"频道",enabled:true,saveDir:"/vol1/1000/video/tg/来源频道 A",types:["video","image"],maxFileMB:0,todayCount:9,link:"https://t.me/example_a"},
+      {id:2,name:"来源频道 B",kind:"频道",enabled:true,saveDir:"/vol1/1000/video/tg/来源频道 B",types:["video"],maxFileMB:0,todayCount:6,link:"https://t.me/example_b"},
+      {id:3,name:"来源频道 C",kind:"群组",enabled:true,saveDir:"/vol1/1000/video/tg/来源频道 C",types:["image","file"],maxFileMB:500,todayCount:18,link:"https://t.me/example_c"},
+      {id:4,name:"来源频道 D",kind:"频道",enabled:true,saveDir:"/vol1/1000/video/tg/来源频道 D",types:["video","image","audio","file"],maxFileMB:0,todayCount:2,link:"https://t.me/example_d"},
+      {id:5,name:"来源频道 E",kind:"频道",enabled:false,saveDir:"/vol1/1000/video/tg/来源频道 E",types:["video"],maxFileMB:2048,todayCount:0,link:"https://t.me/example_e"}],
     library:{totalBytes:412e9,items:[
       {id:"m1",fileName:"67.mp4",source:"来源频道 A",type:"video",sizeBytes:266e6,modifiedAt:now-12*6e4,path:"来源频道 A/视频/67.mp4"},
       {id:"m2",fileName:"66.mp4",source:"来源频道 A",type:"video",sizeBytes:1.2e9,modifiedAt:now-26*36e5,path:"来源频道 A/视频/66.mp4"},
@@ -262,7 +262,7 @@ function demoData(){
       {id:"m9",fileName:"album_39.jpg",source:"来源频道 C",type:"image",sizeBytes:2.9e6,modifiedAt:now-28*36e5,path:"来源频道 C/图片/album_39.jpg"},
       {id:"m10",fileName:"album_38.jpg",source:"来源频道 C",type:"image",sizeBytes:4.6e6,modifiedAt:now-32*36e5,path:"来源频道 C/图片/album_38.jpg"}]},
     settings:{maxConcurrent:16,groupBySource:true,groupByType:true,skipDuplicate:true,
-      fileNameTemplate:"{原名}",maxFileMB:0,resumeScanLimit:0,saveDir:"/vol3/1000/4T/video/tg",
+      fileNameTemplate:"{原名}",maxFileMB:0,resumeScanLimit:0,saveDir:"/vol1/1000/video/tg",
       apiIdMasked:"8••••••",apiHashMasked:"••••••••••••",botTokenMasked:"123456:••••••••",botUsername:"@fn_tg_saver_bot",
       proxy:{enabled:true,type:"http",host:"192.168.31.6",port:7891,username:"",passwordMasked:""},
       whitelist:["@mary"],notifyUser:"@mary",
@@ -1052,7 +1052,7 @@ function renderWizard(){
      "<button class='btn' id='wzSendCode' onclick='wizardSendCode()'>发送验证码</button></div></div></div>"+
      "<div class='field' id='wz2faWrap' style='display:none'><label>两步验证密码（2FA）</label><input type='password' id='wz2fa' placeholder='账号开启了两步验证时填写' autocomplete='current-password'></div>"+
      (function(){var w=state.wizard||{},px=w.proxy||{};
-       return "<div class='field'><label>保存目录</label><div style='display:flex;gap:8px'><input type='text' id='wzSaveDir' style='flex:1' value='"+esc(w.saveDir||"")+"' placeholder='/vol3/1000/4T/video/tg'>"+
+       return "<div class='field'><label>保存目录</label><div style='display:flex;gap:8px'><input type='text' id='wzSaveDir' style='flex:1' value='"+esc(w.saveDir||"")+"' placeholder='/vol1/1000/video/tg'>"+
        "<button class='btn' onclick=\"pickDir('wzSaveDir')\">从 NAS 选择</button></div>"+
        "<div class='hint'>可手动输入，或从飞牛已授权目录中选择；按来源与类型自动分组</div></div>"+
        "<div class='field'><label>代理（全局配置，登录/Bot/监听/下载共用；NAS 无法直连 Telegram 时填）</label>"+
@@ -1171,7 +1171,7 @@ function renderSettings(){
    "<div class='grid2'><div class='field'><label>单文件上限（MB，0=不限）</label><input type='number' id='setMaxFile' min='0' value='"+(s.maxFileMB||0)+"'></div>"+
    "<div class='field'><label>续扫条数</label><input type='number' id='setResume' min='0' value='"+(s.resumeScanLimit!=null?s.resumeScanLimit:0)+"'>"+
    "<div class='hint'>0=只监听新消息（默认）；填数字则启动时回扫每个来源最近多少条补漏，已下载/已失败不会重复入队</div></div></div>"+
-   "<div class='field'><label>默认保存目录</label><div style='display:flex;gap:8px'><input type='text' id='setSaveDir' style='flex:1' value='"+esc(s.saveDir||"")+"' placeholder='/vol3/1000/4T/video/tg'>"+
+   "<div class='field'><label>默认保存目录</label><div style='display:flex;gap:8px'><input type='text' id='setSaveDir' style='flex:1' value='"+esc(s.saveDir||"")+"' placeholder='/vol1/1000/video/tg'>"+
    "<button class='btn' onclick=\"pickDir('setSaveDir')\">从 NAS 选择</button></div>"+
    "<div class='hint'>可手动输入，或从飞牛已授权目录中选择</div></div>"+
    "<p><button class='btn pri lg' onclick='saveDownloadSettings()'>保存下载设置</button></p></div>";

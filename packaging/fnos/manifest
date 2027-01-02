@@ -11,4 +11,4 @@ distributor           = steven754
 desktop_uidir         = ui
 desktop_applaunchname = tgporter.Application
 disable_authorization_path = false
-changelog             = 0.1.32 测试版。修复添加频道后设置打不开、选目录后表单丢失的问题。改善断线自动恢复，支持单独重连用户账号或 Bot。优化低并发大文件分片预读。支持搜索、分页、单条和批量删除下载记录，保留文件和去重信息。
+changelog             = 0.1.32。修复添加频道后设置打不开、选目录后表单丢失的问题。改善断线自动恢复，支持单独重连用户账号或 Bot。优化低并发大文件分片预读。支持搜索、分页、单条和批量删除下载记录，保留文件和去重信息。
