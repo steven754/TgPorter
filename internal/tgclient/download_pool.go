@@ -30,6 +30,7 @@ type downloadClient interface {
 // of callers inside gotd, where cancellation during connect is expensive.
 type downloadPool struct {
 	key    string
+	userID int64 // immutable owner of this session generation
 	ready  chan struct{}
 	slots  chan struct{}
 	inv    telegram.CloseInvoker
@@ -123,10 +124,12 @@ func (m *Manager) acquirePool(ctx context.Context, kind string, dc int) (*downlo
 		m.poolMu.Lock()
 		cs := m.stateOf(kind)
 		var client downloadClient
+		var userID int64
 		if cs != nil {
 			cs.mu.Lock()
 			if cs.authorized {
 				client = cs.client
+				userID = cs.userID
 			}
 			cs.mu.Unlock()
 		}
@@ -148,7 +151,7 @@ func (m *Manager) acquirePool(ctx context.Context, kind string, dc int) (*downlo
 			if m.pools == nil {
 				m.pools = make(map[string]*downloadPool)
 			}
-			p = &downloadPool{key: key, ready: make(chan struct{}), slots: make(chan struct{}, poolSize)}
+			p = &downloadPool{key: key, userID: userID, ready: make(chan struct{}), slots: make(chan struct{}, poolSize)}
 			m.pools[key] = p
 			m.poolMu.Unlock()
 			if err := m.buildPool(ctx, client, kind, dc, home, p); err != nil {

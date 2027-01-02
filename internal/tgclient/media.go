@@ -158,8 +158,8 @@ func ExtractMedia(msg *tg.Message) (*MediaInfo, bool) {
 type PeerInfo struct {
 	ChatID     int64 // marked
 	RawID      int64
-	PeerType   string // channel|chat|user
-	Kind       string // channel|supergroup|group
+	PeerType   string // channel|chat|user|self
+	Kind       string // channel|supergroup|group|saved
 	AccessHash int64
 	Title      string
 	Username   string
@@ -240,6 +240,8 @@ func MessageDate(msg *tg.Message) time.Time {
 // InputPeer builds an InputPeer from stored source/task fields.
 func InputPeer(peerType string, markedChatID, accessHash int64) tg.InputPeerClass {
 	switch peerType {
+	case "self":
+		return &tg.InputPeerSelf{}
 	case "channel":
 		return &tg.InputPeerChannel{ChannelID: UnmarkChannelID(markedChatID), AccessHash: accessHash}
 	case "chat":

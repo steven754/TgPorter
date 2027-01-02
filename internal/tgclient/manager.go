@@ -3,7 +3,7 @@
 //   - Bot client: token login, receives forwarded media and commands,
 //     whitelist-checked.
 //   - User client: phone + verification code (+ optional 2FA password)
-//     login, listens to source channels/groups for new media and creates
+//     login, listens to channels/groups and opt-in Saved Messages, creates
 //     download tasks, back-scans history (RESUME_SCAN_LIMIT) on start.
 //
 // It also implements engine.ChunkSource (part fetching with
@@ -1106,16 +1106,23 @@ func (m *Manager) VerifySession(ctx context.Context, kind string) (ClientStatus,
 // downloads that were actively running. Ready() remains the strict
 // gate for scheduling NEW work.
 func (m *Manager) apiFor(kind string) *tg.Client {
+	api, _ := m.accountAPI(kind)
+	return api
+}
+
+// Read both values under the same lock. InputPeerSelf depends on the
+// session making the request, not on the last owner saved in settings.
+func (m *Manager) accountAPI(kind string) (*tg.Client, int64) {
 	cs := m.stateOf(kind)
 	if cs == nil {
-		return nil
+		return nil, 0
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	if !cs.authorized || cs.api == nil {
-		return nil
+		return nil, 0
 	}
-	return cs.api
+	return cs.api, cs.userID
 }
 
 // clientDiag describes why an account API is unavailable, for logs:
@@ -1259,7 +1266,7 @@ func (m *Manager) fetchPart(ctx context.Context, api *tg.Client, task *store.Tas
 // refreshTarget is one place to refetch the original message from.
 type refreshTarget struct {
 	kind       string // user|bot account to ask
-	peerType   string // channel|chat|user
+	peerType   string // channel|chat|user|self
 	chatID     int64  // marked
 	accessHash int64
 	messageID  int
@@ -1291,7 +1298,7 @@ func refreshTargets(task *store.Task) []refreshTarget {
 	// Bare-ID lookups only help Bot forwards (DM copy). For channel-sync
 	// / discussion tasks they search unrelated dialogs and only add RPC
 	// + flood risk, so skip them there.
-	if task.RefreshMessageID == 0 && task.SourceKind != "channel" && task.SourceKind != "discussion" {
+	if task.RefreshMessageID == 0 && task.PeerType != "self" && task.SourceKind != "channel" && task.SourceKind != "discussion" {
 		add(refreshTarget{"bot", "", 0, 0, task.MessageID})
 		add(refreshTarget{"user", "", 0, 0, task.MessageID})
 	}
@@ -1303,7 +1310,7 @@ func refreshTargets(task *store.Task) []refreshTarget {
 func matchMedia(msgs []tg.MessageClass, task *store.Task) (*MediaInfo, bool) {
 	for _, mc := range msgs {
 		msg, ok := mc.(*tg.Message)
-		if !ok {
+		if !ok || task.PeerType == "self" && !isSavedMessage(msg, task.ChatID) {
 			continue
 		}
 		info, ok := ExtractMedia(msg)
@@ -1545,12 +1552,21 @@ func entitiesOf(res tg.MessagesMessagesClass) tg.Entities {
 // onUserMessage handles new messages seen by the user client.
 func (m *Manager) onUserMessage(e tg.Entities, mc tg.MessageClass) {
 	msg, ok := mc.(*tg.Message)
-	if !ok || msg.Out {
+	if !ok {
+		return
+	}
+	// Saved Messages may be outgoing or forwarded from another peer.
+	// Never let a private dialog reach AutoAddSources or discussion lookup.
+	if _, private := msg.PeerID.(*tg.PeerUser); private {
+		m.onSavedMessage(msg)
+		return
+	}
+	if msg.Out {
 		return
 	}
 	peer, ok := PeerFromMessage(msg, e)
-	if !ok || peer.PeerType == "user" {
-		return // only channels/groups are sources
+	if !ok {
+		return
 	}
 	info, hasMedia := ExtractMedia(msg)
 	if !hasMedia {
@@ -1623,6 +1639,8 @@ func (m *Manager) enqueueRefresh(peer PeerInfo, msg *tg.Message, messageID int, 
 	kind := "channel"
 	if origin == "bot" {
 		kind = "bot"
+	} else if peer.PeerType == "self" {
+		kind = "saved"
 	} else if src != nil && src.DiscussionChatID != 0 && peer.ChatID == src.DiscussionChatID {
 		kind = "discussion"
 	}
@@ -1733,6 +1751,9 @@ func (m *Manager) onBotMessage(ctx context.Context, e tg.Entities, mc tg.Message
 	}
 	// Direct media to bot: source is the sender.
 	src, _ := m.st.GetSourceByChat(peer.ChatID)
+	if src != nil && src.PeerType == "self" {
+		src = nil // The owner's Bot DM must not inherit Saved Messages filters.
+	}
 	m.enqueue(peer, msg, info, "bot", src)
 	reply("已加入下载队列：" + info.OrigName)
 }
@@ -1751,7 +1772,7 @@ func (m *Manager) backscanAll(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !src.Enabled {
+		if !src.Enabled || (src.PeerType == "self" && src.ChatID != m.CurrentUserID()) {
 			continue
 		}
 		found, queued, err := m.ScanSource(ctx, src, limit)
@@ -1867,6 +1888,11 @@ func (m *Manager) ScanSource(ctx context.Context, src store.Source, limit int) (
 	peer := InputPeer(src.PeerType, src.ChatID, src.AccessHash)
 	offsetID := 0
 	for checked < limit {
+		if src.PeerType == "self" {
+			if err := m.checkSavedScan(api, src); err != nil {
+				return checked, queued, err
+			}
+		}
 		page := limit - checked
 		if page > 100 {
 			page = 100
@@ -1889,21 +1915,34 @@ func (m *Manager) ScanSource(ctx context.Context, src store.Source, limit int) (
 		if len(msgs) == 0 {
 			break
 		}
+		if src.PeerType == "self" {
+			if err := m.checkSavedScan(api, src); err != nil {
+				return checked, queued, err
+			}
+		}
 		entities := entitiesOf(res)
 		lastID := 0
 		for _, mc := range msgs {
+			// A page ending in service messages must still advance.
+			if mc.GetID() > 0 {
+				lastID = mc.GetID()
+			}
 			msg, ok := mc.(*tg.Message)
 			if !ok {
 				continue
 			}
 			checked++
-			lastID = msg.ID
 			info, hasMedia := ExtractMedia(msg)
 			if !hasMedia {
 				continue
 			}
 			p, ok := PeerFromMessage(msg, entities)
-			if !ok {
+			if src.PeerType == "self" {
+				if !isSavedMessage(msg, src.ChatID) {
+					continue
+				}
+				p = savedPeer(src)
+			} else if !ok {
 				p = PeerInfo{ChatID: src.ChatID, PeerType: src.PeerType, AccessHash: src.AccessHash, Title: src.Title, Username: src.Username}
 			}
 			if p.Title == "" {
@@ -1919,13 +1958,13 @@ func (m *Manager) ScanSource(ctx context.Context, src store.Source, limit int) (
 				queued++
 			}
 		}
-		if lastID == 0 || len(msgs) < page {
+		if lastID == 0 || (offsetID != 0 && lastID >= offsetID) || len(msgs) < page {
 			break
 		}
 		offsetID = lastID
 	}
 	m.st.TouchSourceScan(src.ChatID)
-	if src.ListenDiscussion && src.DiscussionChatID != 0 {
+	if src.PeerType == "channel" && src.ListenDiscussion && src.DiscussionChatID != 0 {
 		disc := src
 		disc.ChatID = src.DiscussionChatID
 		disc.AccessHash = src.DiscussionAccessHash
