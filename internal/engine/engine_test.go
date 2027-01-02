@@ -566,3 +566,37 @@ func TestEngineClosedConnDeadNeverFails(t *testing.T) {
 		t.Fatalf("retry did not reset: %+v", got)
 	}
 }
+
+// Regression 0.1.33: a task requeued with "等待账号连接恢复" kept showing
+// that reason while downloading, because progress events re-sent the
+// in-memory copy's stale Error even though StartQueued cleared it in DB.
+func TestDownloadingEventClearsQueuedReason(t *testing.T) {
+	content := make([]byte, 200*1024)
+	src := &fakeSource{files: map[string][]byte{"doc:wait": content}, delay: 50 * time.Millisecond}
+	eng, st, _ := setup(t, src, nil)
+	task, err := eng.Enqueue(enqueueReq(-1001, 33, "doc:wait", "wait.mp4", int64(len(content))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTaskStatus(task.ID, store.StatusQueued, "等待账号连接恢复"); err != nil {
+		t.Fatal(err)
+	}
+	events, unsub := eng.Subscribe()
+	defer unsub()
+	runEngine(t, eng)
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case ev := <-events:
+			if ev.Task != nil && ev.Task.ID == task.ID && ev.Task.Status == store.StatusDownloading {
+				if ev.Task.Error != "" {
+					t.Fatalf("downloading event carries stale error %q", ev.Task.Error)
+				}
+				waitStatus(t, st, task.ID, store.StatusCompleted)
+				return
+			}
+		case <-deadline:
+			t.Fatal("no downloading event")
+		}
+	}
+}

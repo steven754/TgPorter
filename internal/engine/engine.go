@@ -577,7 +577,12 @@ func (e *Engine) download(ctx context.Context, rs *runState) {
 		return
 	}
 	t.Status = store.StatusDownloading
+	// StartQueued cleared the queued reason (e.g. 等待账号连接恢复) in DB;
+	// clear the in-memory copy too, otherwise progress events keep
+	// re-sending the stale reason while the task is downloading.
+	t.Error = ""
 	rs.task.Status = t.Status
+	rs.task.Error = ""
 	e.emitTask(&t)
 
 	err = e.downloadInner(ctx, rs)

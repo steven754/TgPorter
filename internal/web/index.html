@@ -366,7 +366,7 @@ function deleteButton(t){
 function taskRow(t,withActions){
   var p=pctOf(t),barCls=t.status==="completed"?"done":t.status==="failed"?"fail":t.status==="paused"?"pause":"";
   var meta=srcKindTag(t)+" "+esc(t.source||"")+" · "+(TYPE_LABEL[t.type]||esc(t.type||""))+" · "+fmtSize(t.downloadedBytes)+" / "+fmtSize(t.totalBytes);
-  if(t.error)meta+=" · "+esc(t.error);
+  if(t.error&&t.status!=="downloading")meta+=" · "+esc(t.error);
   var right="";
   if(t.status==="downloading")right="<div class='pct'>"+p.toFixed(0)+"%<span>"+fmtSpeed(t.speed)+" · 剩 "+fmtEta(t.etaSeconds)+"</span></div>";
   else if(t.status==="queued")right="<div class='pct'>"+(p>0?p.toFixed(0)+"%":"排队")+"<span>"+(p>0?"已下 "+fmtSize(t.downloadedBytes)+" · ":"")+"等待并发空位</span></div>";
