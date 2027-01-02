@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	poolSize     = 4
+	poolSize     = engine.PoolSlots
 	poolCooldown = 15 * time.Second
 )
 

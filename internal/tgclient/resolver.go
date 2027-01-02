@@ -28,7 +28,7 @@ import (
 // and the next attempt tries the next IP instead of hanging.
 type rotatingResolver struct {
 	plain dcs.Resolver
-	next  atomic.Uint64
+	next  sync.Map // DC number -> *atomic.Uint64, independent of other DCs
 	logf  func(level, cat, format string, args ...any)
 	kind  string
 }
@@ -79,7 +79,8 @@ func (r *rotatingResolver) Primary(ctx context.Context, dc int, list dcs.List) (
 	if len(cands) == 0 {
 		return r.plain.Primary(ctx, dc, list)
 	}
-	i := r.next.Add(1) - 1
+	cursor, _ := r.next.LoadOrStore(dc, new(atomic.Uint64))
+	i := cursor.(*atomic.Uint64).Add(1) - 1
 	pick := cands[i%uint64(len(cands))]
 	if r.logf != nil {
 		r.logf("info", "system", "%s 连接 DC%d 候选 %d/%d：%s:%d", r.kind, dc, i%uint64(len(cands))+1, len(cands), pick.IPAddress, pick.Port)
@@ -96,23 +97,32 @@ func (r *rotatingResolver) CDN(ctx context.Context, dc int, list dcs.List) (tran
 	return r.plain.CDN(ctx, dc, list)
 }
 
-// firstReadConn fails the connection if the server sends nothing
-// within the deadline after dialing (blackholed upstream behind a
-// proxy CONNECT). Once any byte arrives the deadline is cleared.
+// gotd resets the read deadline on every Recv and treats read timeouts
+// as idle connections. Close a silent proxy tunnel independently, without
+// clearing gotd's own deadlines after the first successful read.
 type firstReadConn struct {
 	net.Conn
-	once sync.Once
+	timer *time.Timer
+	once  sync.Once
 }
 
 func wrapFirstRead(conn net.Conn, d time.Duration) net.Conn {
-	_ = conn.SetReadDeadline(time.Now().Add(d))
-	return &firstReadConn{Conn: conn}
+	c := &firstReadConn{Conn: conn}
+	c.timer = time.AfterFunc(d, func() {
+		c.once.Do(func() { _ = conn.Close() })
+	})
+	return c
 }
 
 func (c *firstReadConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
-		c.once.Do(func() { _ = c.Conn.SetReadDeadline(time.Time{}) })
+		c.once.Do(func() { c.timer.Stop() })
 	}
 	return n, err
+}
+
+func (c *firstReadConn) Close() error {
+	c.timer.Stop()
+	return c.Conn.Close()
 }

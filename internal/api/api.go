@@ -195,6 +195,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	s.Engine.DecorateTasks(active)
 	recent, _, _ := s.St.ListTasks(store.TaskFilter{Status: store.StatusCompleted, Limit: 10})
 	s.Engine.DecorateTasks(recent)
+	failed, _, _ := s.St.ListTasks(store.TaskFilter{Status: store.StatusFailed, Limit: 5})
 	notifs, unread, _ := s.St.ListNotifications(10, false)
 	var diskFree, diskTotal uint64
 	if st.DownloadDir != "" {
@@ -252,7 +253,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		"notifications": notificationViews(notifs),
 		// original shape (kept for compatibility)
 		"stats": stats, "user": user,
-		"active_tasks": taskViews(active), "recent_completed": taskViews(recent),
+		"active_tasks": taskViews(active), "recent_completed": taskViews(recent), "recent_failed": taskViews(failed),
 		"unread_notifications": unread,
 		"download_dir":         st.DownloadDir, "saveDir": st.DownloadDir,
 		"migration_pending": st.MigrationPending,
@@ -266,16 +267,27 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	chatID, _ := strconv.ParseInt(q.Get("chat_id"), 10, 64)
-	tasks, total, err := s.St.ListTasks(store.TaskFilter{
+	filter := store.TaskFilter{
 		Status: q.Get("status"), Query: q.Get("q"), ChatID: chatID, SourceKind: q.Get("source_kind"),
 		Limit: queryInt(r, "limit", 500), Offset: queryInt(r, "offset", 0),
-	})
+	}
+	tasks, total, err := s.St.ListTasks(filter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.Engine.DecorateTasks(tasks)
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": taskViews(tasks), "total": total, "health": s.Engine.Health()})
+	result := map[string]any{"tasks": taskViews(tasks), "total": total, "health": s.Engine.Health()}
+	if q.Get("summary") == "1" {
+		counts, err := s.St.TaskCounts(filter)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		result["counts"] = counts
+		result["totalSpeed"] = s.Engine.TotalSpeed()
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) taskAction(w http.ResponseWriter, r *http.Request) {
@@ -317,7 +329,7 @@ func (s *Server) taskAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task": view})
 }
 
-// taskBatch: {action: pause|resume|start|cancel|retry, ids:[...]}
+// taskBatch: {action: pause|resume|start|cancel|retry|delete, ids:[...]}
 func (s *Server) taskBatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Action string  `json:"action"`
@@ -328,13 +340,34 @@ func (s *Server) taskBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
-	case "pause", "resume", "start", "cancel", "retry":
+	case "pause", "resume", "start", "cancel", "retry", "delete":
 	default:
 		writeErr(w, http.StatusBadRequest, errors.New("unknown batch action"))
 		return
 	}
 	if len(req.IDs) == 0 || len(req.IDs) > 2000 {
 		writeErr(w, http.StatusBadRequest, errors.New("ids must be 1..2000"))
+		return
+	}
+	if req.Action == "delete" {
+		seen := map[int64]bool{}
+		ids := make([]int64, 0, len(req.IDs))
+		for _, id := range req.IDs {
+			if id <= 0 {
+				writeErr(w, http.StatusBadRequest, errors.New("无效的任务编号"))
+				return
+			}
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		n, err := s.Engine.DeleteHistory(ids)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "succeeded": n, "skipped": len(ids) - n, "total": len(ids)})
 		return
 	}
 	ok, fail := s.Engine.Batch(req.Action, req.IDs)
@@ -363,7 +396,8 @@ func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sources": sourceViews(sources)})
+	settings, _ := s.St.GetSettings()
+	writeJSON(w, http.StatusOK, map[string]any{"sources": sourceViews(sources), "downloadDir": settings.DownloadDir})
 }
 
 // syncPreview lists joined channels/groups vs existing sources.
@@ -479,6 +513,30 @@ func (s *Server) batchDeleteSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted, "failed": failed})
 }
 
+// The directory picker returns absolute paths. The engine stores
+// source folders relative to the global download directory.
+func (s *Server) sourceDir(dir string) (string, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return "", nil
+	}
+	if filepath.IsAbs(dir) {
+		settings, err := s.St.GetSettings()
+		if err != nil {
+			return "", err
+		}
+		dir, err = filepath.Rel(settings.DownloadDir, dir)
+		if err != nil {
+			return "", errors.New("请在默认保存目录下选择子目录")
+		}
+	}
+	dir = filepath.Clean(dir)
+	if dir == "." || !filepath.IsLocal(dir) {
+		return "", errors.New("来源目录须为默认保存目录的子目录，使用默认规则请留空")
+	}
+	return dir, nil
+}
+
 func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 	m, err := readRawMap(r)
 	if err != nil {
@@ -489,6 +547,12 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 	join, _ := rawBool(m, "join")
 	chatID, _ := rawInt64(m, "chat_id", "chatId")
 	saveDir, hasSaveDir := rawString(m, "save_dir", "saveDir")
+	saveDir, err = s.sourceDir(saveDir)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	listen, hasListen := rawBool(m, "listen_discussion", "listenDiscussion")
 	typesFE, hasTypes := rawStringSlice(m, "types")
 	maxFileMB, hasMax := rawInt64(m, "max_file_mb", "maxFileMB")
 	rescan, _ := rawString(m, "rescan")
@@ -512,22 +576,6 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
-		}
-		// Apply frontend per-source settings the resolver doesn't know.
-		if src != nil && (hasSaveDir || hasTypes || hasMax) {
-			merged := *src
-			if hasSaveDir {
-				merged.SaveDir = saveDir
-			}
-			if hasTypes {
-				merged.Types = beTypes(typesFE)
-			}
-			if hasMax {
-				merged.MaxFileMB = maxFileMB
-			}
-			if updated, uerr := s.St.UpdateSource(src.ID, merged); uerr == nil {
-				src = updated
-			}
 		}
 	} else if chatID != 0 {
 		enabled := true
@@ -553,6 +601,26 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 	} else {
 		writeErr(w, http.StatusBadRequest, errors.New("link or chat_id required"))
 		return
+	}
+	if src != nil && (hasListen || (link != "" && (hasSaveDir || hasTypes || hasMax))) {
+		merged := *src
+		if hasSaveDir {
+			merged.SaveDir = saveDir
+		}
+		if hasTypes {
+			merged.Types = beTypes(typesFE)
+		}
+		if hasMax {
+			merged.MaxFileMB = maxFileMB
+		}
+		if hasListen {
+			merged.ListenDiscussion = listen
+		}
+		src, err = s.St.UpdateSource(src.ID, merged)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	if scan && src != nil {
 		go func(src store.Source, limit int) {
@@ -594,7 +662,13 @@ func (s *Server) updateSource(w http.ResponseWriter, r *http.Request) {
 		merged.Enabled = v
 	}
 	if v, ok := rawString(m, "save_dir", "saveDir"); ok {
-		merged.SaveDir = v
+		if v != existing.SaveDir {
+			merged.SaveDir, err = s.sourceDir(v)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
 	}
 	if v, ok := rawStringSlice(m, "types"); ok {
 		merged.Types = beTypes(v)
@@ -1366,10 +1440,9 @@ func (s *Server) clientAction(w http.ResponseWriter, r *http.Request) {
 	}
 	switch action {
 	case "start", "restart":
-		if kind == "bot" {
-			s.Manager.StartBot()
-		} else {
-			s.Manager.StartUser()
+		if err := s.Manager.Restart(kind); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
 		}
 	case "stop":
 		s.Manager.Stop(kind)
@@ -1580,7 +1653,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
-			fmt.Fprintf(w, ": ping\n\n")
+			if _, err := fmt.Fprint(w, "event: heartbeat\ndata: {}\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		case ev := <-ch:
 			payload := map[string]any{"type": ev.Type}

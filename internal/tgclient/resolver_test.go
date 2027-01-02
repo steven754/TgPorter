@@ -59,3 +59,36 @@ func TestParseFileMigrate(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestFirstReadSurvivesTransportReset(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	conn := wrapFirstRead(a, 40*time.Millisecond)
+	defer conn.Close()
+	// transport.connection.Recv resets the read deadline on each frame.
+	_ = conn.SetReadDeadline(time.Time{})
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	start := time.Now()
+	if _, err := conn.Read(make([]byte, 1)); err == nil || time.Since(start) > time.Second {
+		t.Fatal("silent tunnel was not closed promptly")
+	}
+}
+
+func TestFirstByteStopsTunnelTimer(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	conn := wrapFirstRead(a, 100*time.Millisecond)
+	defer conn.Close()
+	go func() {
+		_, _ = b.Write([]byte("a"))
+		time.Sleep(180 * time.Millisecond)
+		_, _ = b.Write([]byte("b"))
+	}()
+	buf := make([]byte, 1)
+	for _, ch := range []byte("ab") {
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		if n, err := conn.Read(buf); n != 1 || err != nil || buf[0] != ch {
+			t.Fatalf("lost byte %q: %v", ch, err)
+		}
+	}
+}

@@ -765,15 +765,19 @@ type TaskFilter struct {
 	Offset     int
 }
 
-func (s *Store) ListTasks(f TaskFilter) ([]Task, int, error) {
+const historyCondition = "status IN ('completed','failed','canceled','skipped')"
+
+func taskConditions(f TaskFilter) (string, []any) {
 	where := []string{"1=1"}
 	args := []any{}
 	switch f.Status {
 	case "":
 	case "active":
 		where = append(where, "status IN ('queued','downloading','paused')")
+	case "running":
+		where = append(where, "status IN ('downloading','paused')")
 	case "history":
-		where = append(where, "status IN ('completed','failed','canceled','skipped')")
+		where = append(where, historyCondition)
 	default:
 		where = append(where, "status=?")
 		args = append(args, f.Status)
@@ -783,14 +787,45 @@ func (s *Store) ListTasks(f TaskFilter) ([]Task, int, error) {
 		args = append(args, f.SourceKind)
 	}
 	if f.Query != "" {
-		where = append(where, "(file_name LIKE ? OR source_title LIKE ?)")
-		args = append(args, "%"+f.Query+"%", "%"+f.Query+"%")
+		// File names commonly contain "_" and "%". Search for those
+		// characters literally, including in the tab totals.
+		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(f.Query) + "%"
+		where = append(where, "(file_name LIKE ? ESCAPE '!' OR source_title LIKE ? ESCAPE '!')")
+		args = append(args, pattern, pattern)
 	}
 	if f.ChatID != 0 {
 		where = append(where, "chat_id=?")
 		args = append(args, f.ChatID)
 	}
-	cond := strings.Join(where, " AND ")
+	return strings.Join(where, " AND "), args
+}
+
+// TaskCounts aggregates all matches before pagination. Ignore the selected
+// tab so counts for the other tabs use the same file/source filter.
+func (s *Store) TaskCounts(f TaskFilter) (map[string]int, error) {
+	f.Status = ""
+	cond, args := taskConditions(f)
+	rows, err := s.db.Query(`SELECT status, COUNT(*) FROM tasks WHERE `+cond+` GROUP BY status`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return nil, err
+		}
+		counts[status] = n
+	}
+	counts["active"] = counts[StatusDownloading] + counts[StatusPaused]
+	counts["history"] = counts[StatusCompleted] + counts[StatusFailed] + counts[StatusSkipped] + counts[StatusCanceled]
+	return counts, rows.Err()
+}
+
+func (s *Store) ListTasks(f TaskFilter) ([]Task, int, error) {
+	cond, args := taskConditions(f)
 	var total int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE `+cond, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -900,12 +935,24 @@ func (s *Store) RequeueAfter(id int64, errMsg string, delay time.Duration, count
 	return err
 }
 
-// ResetTaskAttempts clears the retry budget (manual resume/retry).
-func (s *Store) ResetTaskAttempts(id int64) error {
+// ResumeTask races safely with deletion of failed/canceled history.
+// Only one of the two operations can claim the same record.
+func (s *Store) ResumeTask(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE tasks SET attempts=0 WHERE id=?`, id)
-	return err
+	res, err := s.db.Exec(`UPDATE tasks SET status='queued', attempts=0, error='', retry_at=0, finished_at=0
+		WHERE id=? AND status IN ('paused','failed','canceled')`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errors.New("任务不存在或当前状态不能继续下载")
+	}
+	return nil
 }
 
 func (s *Store) SetTaskPaths(id int64, savePath, partPath string) error {
@@ -945,6 +992,27 @@ func (s *Store) UpdateTaskMedia(t Task) error {
 		t.Size, t.Size, t.Origin, t.Origin,
 		t.RefreshOrigin, t.RefreshPeerType, t.RefreshChatID, t.RefreshAccessHash, t.RefreshMessageID, t.ID)
 	return err
+}
+
+// DeleteHistory checks the current status in the DELETE itself. Never
+// cancel, unlink a file or remove a dedup entry on this path.
+func (s *Store) DeleteHistory(ids []int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`DELETE FROM tasks WHERE `+historyCondition+` AND id IN (`+marks+`)`, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 func (s *Store) DeleteTask(id int64) error {

@@ -166,11 +166,13 @@ type Manager struct {
 	logf   func(level, category, format string, args ...any)
 	notify func(event, title, body string)
 
-	mu      sync.Mutex
-	user    *clientState
-	bot     *clientState
-	flow    *loginFlow
-	rootCtx context.Context
+	mu            sync.Mutex
+	user          *clientState
+	bot           *clientState
+	flow          *loginFlow
+	rootCtx       context.Context
+	userLifecycle sync.Mutex
+	botLifecycle  sync.Mutex
 
 	discMu       sync.Mutex
 	discTried    map[int64]time.Time
@@ -351,62 +353,115 @@ func (m *Manager) Status() (user, bot ClientStatus) {
 	return user, bot
 }
 
-// Ready reports whether the USER client is authorized. Downloads fetch
-// via the user account (source channels); Bot being online must not
-// release the queue while the user is logged out/reconnecting, or every
-// queued task fails. Engine gates scheduling on this.
+// Ready gates new work. In-flight requests can still use a valid pool
+// during gotd's own short reconnects.
 func (m *Manager) Ready() bool {
-	for _, kind := range []string{"user"} {
-		if cs := m.stateOf(kind); cs != nil {
-			if state, _, _, _, _, _ := cs.snapshot(); state == "authorized" {
-				return true
-			}
-		}
+	cs := m.stateOf("user")
+	if cs == nil {
+		return false
 	}
-	return false
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.state == "authorized" && cs.authorized && cs.client != nil
+}
+
+// Only one owner of a session may run at a time. Never hold m.mu while
+// waiting for the old Run to exit, it needs that lock during shutdown.
+func (m *Manager) lifecycle(kind string) *sync.Mutex {
+	if kind == "bot" {
+		return &m.botLifecycle
+	}
+	return &m.userLifecycle
 }
 
 func (m *Manager) Stop(kind string) {
+	mu := m.lifecycle(kind)
+	mu.Lock()
+	defer mu.Unlock()
+	if err := m.stopLocked(kind, 20*time.Second); err != nil {
+		m.logf("warn", "system", "%v", err)
+	}
+}
+
+func (m *Manager) stopLocked(kind string, timeout time.Duration) error {
 	cs := m.stateOf(kind)
 	if cs != nil && cs.cancel != nil {
+		cs.update(func(c *clientState) { c.state = "disconnected" })
 		cs.cancel()
 		if cs.done != nil {
 			select {
 			case <-cs.done:
-			case <-time.After(20 * time.Second):
-				// Old client still alive: launching a second one with the
-				// same session/auth_key makes both fight (AUTH_KEY_DUPLICATED
-				// / connection-dead loop). Log loudly; caller proceeds.
-				m.logf("warn", "system", "%s 旧客户端 20 秒内未退出，可能与新客户端争用同一 session", kind)
+			case <-time.After(timeout):
+				return fmt.Errorf("%s 旧连接尚未退出，暂不重复启动，请稍后再试", kind)
 			}
 		}
 	}
 	m.setState(kind, &clientState{kind: kind, state: "disconnected"})
+	return nil
 }
 
-// StartBot (re)starts the bot client if a token is configured.
-func (m *Manager) StartBot() {
+func (m *Manager) StartBot()  { m.startConfigured("bot") }
+func (m *Manager) StartUser() { m.startConfigured("user") }
+
+func (m *Manager) startConfigured(kind string) {
+	if err := m.restart(kind, false); err != nil {
+		m.logf("warn", "system", "%s 启动失败：%v", kind, err)
+	}
+}
+
+// Restart keeps the saved session. It never starts a migration-pending
+// account or interrupts an interactive login to send another code.
+func (m *Manager) Restart(kind string) error {
+	if kind != "bot" && kind != "user" {
+		return errors.New("未知账号类型")
+	}
+	return m.restart(kind, true)
+}
+
+func (m *Manager) restart(kind string, manual bool) error {
+	mu := m.lifecycle(kind)
+	if manual {
+		if !mu.TryLock() {
+			return errors.New("账号正在切换连接，请稍后再试")
+		}
+	} else {
+		mu.Lock()
+	}
+	defer mu.Unlock()
+	if m.settings().MigrationPending {
+		return errors.New("请先确认旧客户端已停止并启用迁移会话")
+	}
+	if manual && kind == "user" {
+		m.mu.Lock()
+		flow := m.flow
+		m.mu.Unlock()
+		if flow != nil {
+			flow.mu.Lock()
+			active := flow.stage != "authorized" && flow.stage != "error"
+			flow.mu.Unlock()
+			if active {
+				return errors.New("请先完成当前登录")
+			}
+		}
+	}
 	_, _, token, err := m.credentials()
-	if err != nil || token == "" {
-		return
+	if err != nil || (kind == "user" && !m.hasSession(kind)) || (kind == "bot" && token == "") {
+		if manual {
+			return errors.New("缺少账号配置或会话，请先完成配置向导")
+		}
+		return nil
 	}
-	m.launch("bot", nil)
+	if err := m.stopLocked(kind, 20*time.Second); err != nil {
+		return err
+	}
+	m.launchLocked(kind, nil)
+	return nil
 }
 
-// StartUser (re)starts the user client if a session exists.
-func (m *Manager) StartUser() {
-	if _, _, _, err := m.credentials(); err != nil {
-		return
-	}
-	if !m.hasSession("user") {
-		return
-	}
-	m.launch("user", nil)
-}
-
-func (m *Manager) launch(kind string, flow *loginFlow) {
-	m.Stop(kind)
+func (m *Manager) launchLocked(kind string, flow *loginFlow) {
+	m.mu.Lock()
 	root := m.rootCtx
+	m.mu.Unlock()
 	if root == nil {
 		root = context.Background()
 	}
@@ -521,7 +576,20 @@ func (r *reconnectBackoff) NextBackOff() time.Duration {
 				cs.state = "reconnecting"
 			}
 		})
-		if _, _, _, _, attempt, _ := r.cs.snapshot(); attempt == 1 || attempt%10 == 0 {
+		_, _, _, _, attempt, _ := r.cs.snapshot()
+		// A long outage can strand the current client and its pools.
+		// Hand control to the supervisor only for a previously live
+		// session. It waits for Run to finish before loading the session.
+		if attempt >= 8 && !r.m.flooded() {
+			r.cs.mu.Lock()
+			live := r.cs.authorized && r.cs.client != nil
+			r.cs.mu.Unlock()
+			if live {
+				r.m.logf("warn", "system", "%s 连续 %d 次重连未恢复，将重新加载已有会话", r.kind, attempt)
+				return backoff.Stop
+			}
+		}
+		if attempt == 1 || attempt%10 == 0 {
 			r.m.logf("warn", "system", "%s 连接失败，第 %d 次重连将在 %s 后进行", r.kind, attempt, d.Round(100*time.Millisecond))
 		}
 	}
@@ -539,7 +607,7 @@ func (r *reconnectBackoff) Reset() {
 		cs.nextRetryAt = time.Time{}
 		// Connection ready again after having logged in before: the
 		// session is still authorized, no callback fires for this.
-		if cs.state == "reconnecting" && cs.authorized {
+		if cs.state == "reconnecting" && cs.authorized && cs.client != nil {
 			cs.state = "authorized"
 			cs.err = ""
 			restored = true
@@ -577,17 +645,27 @@ func supervisorDelay(consecutive int, authKeyErr bool) time.Duration {
 // corrupted session file...). Previously that left the client dead until
 // the whole app restarted, with the overview stuck on "未登录".
 func (m *Manager) runClient(ctx context.Context, cs *clientState, flow *loginFlow) {
+	m.supervise(ctx, cs, flow, m.runClientOnce)
+}
+
+func (m *Manager) supervise(ctx context.Context, cs *clientState, flow *loginFlow, run func(context.Context, *clientState, *loginFlow) (bool, error)) {
 	consecutive := 0
 	notifiedAuthKey := false
 	for {
 		started := time.Now()
-		authorized, runErr := m.runClientOnce(ctx, cs, flow)
+		authorized, runErr := run(ctx, cs, flow)
 		if ctx.Err() != nil {
 			cs.update(func(c *clientState) {
 				c.state = "disconnected"
 				c.nextRetryAt = time.Time{}
 			})
 			return
+		}
+		if authorized {
+			// The one-time code/password flow has finished. Subsequent
+			// launches must use the stored session, even if Run returned
+			// an error long after the interactive login.
+			flow = nil
 		}
 		if flow != nil || errors.Is(runErr, errUnauthorized) {
 			// Interactive login failed, or session truly unauthorized:
@@ -604,6 +682,10 @@ func (m *Manager) runClient(ctx context.Context, cs *clientState, flow *loginFlo
 			m.notify("session_invalid", "会话异常", fmt.Sprintf("%s 客户端会话异常（%v），正在自动重试；如长时间不恢复请重新登录", cs.kind, runErr))
 		}
 		delay := supervisorDelay(consecutive, authKeyErr)
+		if wait, ok := floodErr(runErr); ok {
+			m.noteFlood(runErr)
+			delay = max(delay, wait)
+		}
 		consecutive++
 		cs.update(func(c *clientState) {
 			c.attempt = consecutive
@@ -667,7 +749,9 @@ func (m *Manager) runClientOnce(ctx context.Context, cs *clientState, flow *logi
 			flow.setStage("connected", "")
 			m.logf("info", "system", "用户登录：MTProto 连接已建立，正在检查授权状态")
 		}
-		status, err := client.Auth().Status(ctx)
+		checkCtx, cancelCheck := context.WithTimeout(ctx, 30*time.Second)
+		status, err := client.Auth().Status(checkCtx)
+		cancelCheck()
 		if err != nil {
 			if flow != nil {
 				m.logf("error", "system", "用户登录：检查授权状态失败: %v", err)
@@ -699,7 +783,9 @@ func (m *Manager) runClientOnce(ctx context.Context, cs *clientState, flow *logi
 				return errUnauthorized
 			}
 		}
-		self, err := client.Self(ctx)
+		selfCtx, cancelSelf := context.WithTimeout(ctx, 30*time.Second)
+		self, err := client.Self(selfCtx)
+		cancelSelf()
 		if err != nil {
 			return err
 		}
@@ -769,7 +855,7 @@ func (m *Manager) runClientOnce(ctx context.Context, cs *clientState, flow *logi
 	}
 	if runErr != nil {
 		cs.update(func(c *clientState) { c.state = "error"; c.err = runErr.Error() })
-		if flow != nil {
+		if flow != nil && !authorized {
 			flow.setStage("error", runErr.Error())
 		}
 	}
@@ -850,7 +936,11 @@ func (m *Manager) SendLoginCode(ctx context.Context, phone string) error {
 	// after the wait — while the bot (healthy session) connects fine.
 	// Archive the old session (rollback) and start clean on the default
 	// DC, exactly like a first login.
-	m.Stop("user")
+	m.userLifecycle.Lock()
+	if err := m.stopLocked("user", 20*time.Second); err != nil {
+		m.userLifecycle.Unlock()
+		return err
+	}
 	if m.hasSession("user") {
 		bak := m.SessionPath("user") + ".bak-" + time.Now().Format("20060102150405")
 		if err := os.Rename(m.SessionPath("user"), bak); err != nil {
@@ -870,7 +960,8 @@ func (m *Manager) SendLoginCode(ctx context.Context, phone string) error {
 	st := m.settings()
 	st.UserPhone = phone
 	_ = m.st.SaveSettings(st)
-	m.launch("user", flow)
+	m.launchLocked("user", flow)
+	m.userLifecycle.Unlock()
 	waitCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	stage, errMsg := flow.waitStage(waitCtx, "waiting_code", "authorized")

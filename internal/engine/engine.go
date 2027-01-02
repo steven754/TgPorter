@@ -867,19 +867,7 @@ func (e *Engine) Pause(id int64) error {
 
 // Resume requeues a paused/failed/canceled task (resume from .part).
 func (e *Engine) Resume(id int64) error {
-	t, err := e.st.GetTask(id)
-	if err != nil || t == nil {
-		return fmt.Errorf("task not found")
-	}
-	switch t.Status {
-	case store.StatusPaused, store.StatusFailed, store.StatusCanceled:
-	default:
-		return fmt.Errorf("task is %s, cannot resume", t.Status)
-	}
-	if err := e.st.ResetTaskAttempts(id); err != nil {
-		return err
-	}
-	if err := e.st.SetTaskStatus(id, store.StatusQueued, ""); err != nil {
+	if err := e.st.ResumeTask(id); err != nil {
 		return err
 	}
 	updated, _ := e.st.GetTask(id)
@@ -941,6 +929,34 @@ func (e *Engine) Prioritize(id int64) error {
 	e.emitTask(updated)
 	e.Wake()
 	return nil
+}
+
+// DeleteHistory is deliberately separate from task cancellation. Also
+// exclude a worker still closing a .part after a cancel or failure.
+func (e *Engine) DeleteHistory(ids []int64) (int, error) {
+	eligible := make([]int64, 0, len(ids))
+	e.mu.Lock()
+	for _, id := range ids {
+		if _, busy := e.running[id]; !busy {
+			eligible = append(eligible, id)
+		}
+	}
+	e.mu.Unlock()
+	n, err := e.st.DeleteHistory(eligible)
+	if err == nil && n > 0 {
+		e.broadcast(Event{Type: "overview"})
+	}
+	return n, err
+}
+
+func (e *Engine) TotalSpeed() float64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var speed float64
+	for _, rs := range e.running {
+		speed += rs.speed
+	}
+	return speed
 }
 
 // Delete removes the task record; optionally removes .part and/or the

@@ -165,6 +165,9 @@ func (m *Manager) ReadAhead(ctx context.Context, task store.Task, offset int64, 
 	p, data, err := m.pooledPart(ctx, &task, offset, limit)
 	if p != nil {
 		m.releasePool(p, false, false)
+		if err == nil {
+			m.recordFetch(nil)
+		}
 	}
 	return data, err
 }

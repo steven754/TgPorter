@@ -230,3 +230,33 @@ func TestUpgradeKeepsResumePositionAndRetryBudget(t *testing.T) {
 		t.Fatalf("start paused task %v %v", started, err)
 	}
 }
+
+func TestDeleteAndRetryHaveOneWinner(t *testing.T) {
+	st := openTemp(t)
+	for i := 0; i < 20; i++ {
+		task, err := st.CreateTask(Task{Status: StatusFailed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		retry := make(chan error, 1)
+		go func() { <-start; retry <- st.ResumeTask(task.ID) }()
+		close(start)
+		n, err := st.DeleteHistory([]int64{task.ID})
+		retryErr := <-retry
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.GetTask(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if retryErr == nil {
+			if n != 0 || got == nil || got.Status != StatusQueued {
+				t.Fatal("lost a resumed task")
+			}
+		} else if n != 1 || got != nil {
+			t.Fatal("delete did not win")
+		}
+	}
+}
