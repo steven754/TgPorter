@@ -335,7 +335,7 @@ func sourceView(src store.Source) map[string]any {
 	}
 	kind := map[string]string{
 		"channel": "频道", "supergroup": "超级群组", "group": "群组",
-		"discussion": "讨论群", "user": "用户",
+		"discussion": "讨论群", "user": "用户", "saved": "个人收藏",
 	}[kindCode]
 	if kind == "" {
 		kind = "频道"

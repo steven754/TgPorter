@@ -316,8 +316,13 @@ function demoApi(path,opts){
         return res({ok:true,succeeded:changed});
       }
       if(path.indexOf("sources")===0){
-        if(m==="GET")return res({sources:JSON.parse(JSON.stringify(d.sources))});
-        if(m==="POST"&&path==="sources"){var b=opts.body||{};d.sources.push({id:Date.now(),name:b.link||"新来源",kind:"频道",enabled:true,saveDir:b.saveDir||"",types:b.types||["video","image"],maxFileMB:b.maxFileMB||0,todayCount:0,link:b.link});return res({ok:true})}
+        if(m==="GET")return res({currentUserId:12345678,sources:JSON.parse(JSON.stringify(d.sources))});
+        if(m==="POST"&&path==="sources"){
+          var b=opts.body||{},saved=b.peerType==="self";
+          d.sources.unshift({id:Date.now(),chat_id:b.chatId,name:saved?"我的收藏":b.link,kind:saved?"个人收藏":"频道",kind_code:saved?"saved":"channel",enabled:true,saveDir:b.saveDir||"",types:b.types||[],maxFileMB:b.maxFileMB||0,todayCount:0,link:b.link});
+          return res({ok:true});
+        }
+        if(m==="DELETE"){d.sources=d.sources.filter(function(s){return String(s.id)!==path.split("/")[1]});return res({ok:true})}
         var sp=path.split("/");d.sources.forEach(function(s){if(String(s.id)===sp[1])Object.assign(s,opts.body||{})});
         return res({ok:true});
       }
@@ -348,7 +353,7 @@ function thumbHtml(type){
   if(type==="file"||type==="document")return "<div class='thumb doc'>▤</div>";
   return "<div class='thumb'>▶</div>";
 }
-var SRC_KIND={bot:["Bot转发","y"],channel:["频道同步",""],discussion:["讨论群","g"]};
+var SRC_KIND={saved:["收藏","g"],bot:["Bot转发","y"],channel:["频道同步",""],discussion:["讨论群","g"]};
 function srcKindTag(t){var k=SRC_KIND[t.source_kind]||SRC_KIND.channel;return "<span class='tag "+k[1]+"'>"+k[0]+"</span>"}
 function sortTasks(list){
   var rank={downloading:0,paused:1,queued:2,failed:3,completed:4,skipped:5};
@@ -549,7 +554,7 @@ function renderOverview(o){
      "<div class='d'>"+(ua.sessionOk===false?"<span style='color:#b42318'>"+(ua.breaker&&ua.breaker.flood_wait?("<span id='floodAcct'>Telegram 限流中</span>"):(ua.breaker&&ua.breaker.suspended?"重新登录中，下载队列已暂停，登录后自动继续":(ua.breaker&&ua.breaker.breaker_open?("下载已熔断暂停，"+(ua.breaker.retry_after_seconds||"")+" 秒后自动重试"+(ua.breaker.last_conn_error?"（"+esc(ua.breaker.last_conn_error)+"）":"")):(!ua.loggedIn?"账号恢复连接后下载自动继续，排队任务不会失败":"下载连接异常，正在自动重试"))))+"</span>":"<span id='floodAcct'>会话正常 · 下载连接正常</span>")+
      (o.proxy&&o.proxy.enabled?" · 代理 "+esc(o.proxy.type||"")+(o.proxy.ok===false?" <span style='color:#b42318'>不通</span>":" 已连接"):" · 未使用代理")+"</div>"+reconnectButtons(o)+"</div>"+
    "<div class='card'><div class='t'>今日下载</div><div class='v'>"+(today.count||0)+" 个</div><div class='d'>共 "+fmtSize(today.bytes)+" · 失败 "+(today.failed||0)+" 个</div></div>"+
-   "<div class='card'><div class='t'>监听来源</div><div class='v'>"+(src.total||0)+" 个频道</div><div class='d'>已启用 "+(src.enabled||0)+" · 停用 "+(src.disabled||0)+"</div></div>"+
+   "<div class='card'><div class='t'>监听来源</div><div class='v'>"+(src.total||0)+" 个来源</div><div class='d'>已启用 "+(src.enabled||0)+" · 停用 "+(src.disabled||0)+"</div></div>"+
    "<div class='card'><div class='t'>已完成记录总量</div><div class='v'>"+fmtSize(st.usedBytes)+"</div><div class='d'>"+esc(st.path||"")+(st.freeBytes!=null?" · 剩余 "+fmtSize(st.freeBytes):"")+"</div></div></div>";
   html+="<div class='panel'><h2>正在下载<button class='more' onclick=\"go('tasks')\">查看全部任务 ›</button></h2>"+
     (active.length?active.map(function(t){return taskRow(t,false)}).join(""):"<div class='empty'>当前没有正在下载的任务<br>监听到新媒体后会自动开始</div>")+"</div>";
@@ -685,16 +690,17 @@ function renderTasks(){
 
 /* ---------- 来源频道 ---------- */
 function typesText(types){
-  if(!types||!types.length)return "全部";
+  if(!types||!types.length)return "沿用全局";
   if(types.length>=4)return "全部";
   return types.map(function(t){return TYPE_LABEL[t]||t}).join("、");
 }
-var KIND_CLS={channel:"",supergroup:"y",group:"gr",discussion:"g",user:"gr"};
+var KIND_CLS={saved:"g",channel:"",supergroup:"y",group:"gr",discussion:"g",user:"gr"};
 function kindTag(code,label){return "<span class='tag "+(KIND_CLS[code]||"gr")+"'>"+esc(label||"频道")+"</span>"}
 function loadSources(){
   $("#main").innerHTML="<h1>来源频道</h1><p class='sub'>加载中…</p>";
   api("sources").then(function(r){
     if(state.page!=="sources")return;
+    state.currentUserId=r.currentUserId||0;
     state.sources=(r&&r.sources)||r||[];state.sourceRoot=(r.downloadDir||"").replace(/\/$/,"");renderSources();
   }).catch(function(e){
     $("#main").innerHTML="<h1>来源频道</h1><p class='sub'>监听频道/群的新媒体自动下载</p>"+errBox(e.message,"loadSources");
@@ -707,28 +713,33 @@ function renderSources(){
     if(kf==="withdisc"){if(!s.has_discussion)return false}
     else if(kf!=="all"&&(s.kind_code||"channel")!==kf)return false;
     return !q||((s.name||"")+" "+(s.link||"")+" "+(s.kind||"")+(s.has_discussion?" 评论区 讨论群":"")).toLowerCase().indexOf(q)>=0});
-  var html="<h1>来源频道</h1><p class='sub'>监听频道/群的新媒体自动下载 · 共 "+state.sources.length+" 个来源"+(q?" · 搜索到 "+list.length+" 个":"")+"</p>";
+  var hasSaved=state.sources.some(function(s){return s.kind_code==="saved"&&s.chat_id===state.currentUserId});
+  var html="<h1>来源频道</h1><p class='sub'>自动下载频道、群组和「我的收藏」中的新媒体 · 共 "+state.sources.length+" 个来源"+(q?" · 搜索到 "+list.length+" 个":"")+"</p>";
   html+="<div class='panel' style='margin-bottom:14px'><p style='margin:0;display:flex;gap:10px;flex-wrap:wrap;align-items:center'>"+
    "<button class='btn pri lg' onclick='syncMyChannels()'>同步我的频道</button>"+
-   "<button class='btn lg' onclick='addSource()'>＋ 添加来源（粘贴频道链接）</button>"+
+   "<button class='btn lg' onclick='addSource()'>＋ 频道 / 群组</button>"+
+   (hasSaved?"":"<button class='btn lg' onclick='addSource(true)'>＋ 我的收藏</button>")+
    "<button class='btn danger lg' id='srcBatchDel' onclick='batchRemoveSources()'>批量移除所选</button>"+
    "<span id='srcSelCount' style='font-size:12px;color:#8a94a6'>已选 0 个</span>"+
    "<span style='font-size:12px;color:#8a94a6'>也可以把任意消息转发给 Bot，自动识别来源并加入监听</span></p></div>";
   html+="<div class='searchbar'><input type='text' id='srcSearch' placeholder='搜索来源名称 / 链接…' value='"+esc(state.srcQ||"")+"' oninput='state.srcQ=this.value;renderSourcesKeepFocus()'></div>";
   var kcnt={all:state.sources.length,withdisc:0};
   state.sources.forEach(function(x){var c=x.kind_code||"channel";kcnt[c]=(kcnt[c]||0)+1;if(x.has_discussion)kcnt.withdisc++});
-  html+="<p style='margin:0 0 12px;display:flex;gap:8px;flex-wrap:wrap'>"+[["all","全部"],["channel","频道"],["supergroup","超级群组"],["group","群组"],["discussion","讨论群"],["withdisc","含评论区"]].map(function(k){
+  html+="<p style='margin:0 0 12px;display:flex;gap:8px;flex-wrap:wrap'>"+[["all","全部"],["channel","频道"],["supergroup","超级群组"],["group","群组"],["discussion","讨论群"],["withdisc","含评论区"],["saved","我的收藏"]].map(function(k){
     return "<button class='btn"+(kf===k[0]?" pri":"")+"' title='再点一次取消筛选' onclick=\"state.srcKind=((state.srcKind||'all')==='"+k[0]+"'?'all':'"+k[0]+"');renderSources()\">"+k[1]+" "+(kcnt[k[0]]||0)+"</button>"}).join("")+"</p>";
   html+="<div class='panel'><div class='tblwrap'><table><tr><th><input type='checkbox' id='srcChkAll' onchange='srcPickAll(this.checked)' style='width:18px;height:18px' aria-label='全选来源'></th><th>来源</th><th>保存目录</th><th>类型过滤</th><th>大小上限</th><th>今日新增</th><th>启用</th><th>操作</th></tr>"+
    (list.length?list.map(function(s){
-     return "<tr><td><input type='checkbox' class='src-chk' value='"+s.id+"' onchange='srcSelUpd()' style='width:18px;height:18px'></td><td><b>"+esc(s.name)+"</b> "+kindTag(s.kind_code,s.kind)+(s.has_discussion?" <span class='tag "+(s.listenDiscussion===false?"gr":"g")+"'>"+(s.listenDiscussion===false?"评论区未监听":"含评论区")+"</span>":"")+"<br><span style='color:#8a94a6;font-size:12px'>"+(s.enabled?"监听中":"已停用")+(s.discussion_of?" · 「"+esc(s.discussion_of)+"」的讨论群":"")+(s.link?" · "+esc(s.link):"")+"</span></td>"+
+     var saved=s.kind_code==="saved",unavailable=saved&&s.chat_id!==state.currentUserId;
+     var status=unavailable?(state.currentUserId?"其他账号 · 监听暂停":"等待用户账号登录"):(s.enabled?"监听中":"已停用");
+     if(saved)status+=" · 账号 "+s.chat_id;
+     return "<tr><td><input type='checkbox' class='src-chk' value='"+s.id+"' onchange='srcSelUpd()' style='width:18px;height:18px'></td><td><b>"+esc(s.name)+"</b> "+kindTag(s.kind_code,s.kind)+(s.has_discussion?" <span class='tag "+(s.listenDiscussion===false?"gr":"g")+"'>"+(s.listenDiscussion===false?"评论区未监听":"含评论区")+"</span>":"")+"<br><span style='color:#8a94a6;font-size:12px'>"+esc(status)+(s.discussion_of?" · 「"+esc(s.discussion_of)+"」的讨论群":"")+(s.link?" · "+esc(s.link):"")+"</span></td>"+
      "<td style='word-break:break-all'>"+esc(s.saveDir||"（默认目录）")+"</td><td>"+typesText(s.types)+"</td>"+
-     "<td>"+(s.maxFileMB>0?fmtSize(s.maxFileMB*1048576):"不限")+"</td><td>"+(s.todayCount||0)+" 个</td>"+
-     "<td><button class='sw"+(s.enabled?"":" off")+"' aria-label='启用开关' onclick=\"toggleSource('"+s.id+"',"+(!s.enabled)+")\"></button></td>"+
+     "<td>"+(s.maxFileMB>0?fmtSize(s.maxFileMB*1048576):"沿用全局")+"</td><td>"+(s.todayCount||0)+" 个</td>"+
+     "<td><button class='sw"+(s.enabled&&!unavailable?"":" off")+"' aria-label='启用开关' "+(unavailable?"disabled":"")+" onclick=\"toggleSource('"+s.id+"',"+(!s.enabled)+")\"></button></td>"+
      "<td style='white-space:nowrap'><button class='btn' onclick=\"editSource('"+s.id+"')\">设置</button> "+
-     "<button class='btn' onclick=\"rescanSource('"+s.id+"')\">回扫</button> "+
+     "<button class='btn' "+(saved&&(!s.enabled||unavailable)?"disabled":"")+" onclick=\"rescanSource('"+s.id+"')\">回扫</button> "+
      "<button class='btn danger' onclick=\"removeSource('"+s.id+"')\">移除</button></td></tr>";
-   }).join(""):"<tr><td colspan='8'><div class='empty'>"+(state.sources.length?"没有符合筛选的来源":"还没有来源，点击上方「同步我的频道」勾选添加，或把消息转发给 Bot 自动识别")+"</div></td></tr>")+
+   }).join(""):"<tr><td colspan='8'><div class='empty'>"+(state.sources.length?"没有符合筛选的来源":"还没有来源，可同步频道、粘贴链接或添加「我的收藏」")+"</div></td></tr>")+
    "</table></div></div>";
   $("#main").innerHTML=html;
 }
@@ -797,9 +808,15 @@ function toggleSource(id,enabled){
   act(api("sources/"+encodeURIComponent(id),{method:"PUT",body:{enabled:enabled}}),enabled?"已启用监听":"已停用监听",loadSources);
 }
 function rescanSource(id){
-  confirmBox("历史回扫","将按该来源的回扫设置重新扫描历史消息，已下载的会被去重库自动跳过，不会重复下载。","开始回扫",function(){
-    act(api("sources/"+encodeURIComponent(id)+"/rescan",{method:"POST",body:{}}),"已开始回扫，进度见下载任务");
-  });
+  var s=sourceById(id);if(!s)return;
+  showModal("<h3>历史回扫 · "+esc(s.name)+"</h3><div class='field'><label>回扫范围</label>"+
+    "<select id='scanRange'><option value='100'>最近 100 条</option><option value='500' selected>最近 500 条</option><option value='all'>全部历史</option></select>"+
+    "<div class='hint'>按当前类型和大小设置下载。全部历史可能需要较长时间。</div></div>"+
+    "<div class='mfoot'><button class='btn lg' onclick='closeModal()'>取消</button><button class='btn pri lg' id='scanStart'>开始回扫</button></div>");
+  $("#scanStart").onclick=function(){
+    var range=$("#scanRange").value;closeModal();
+    act(api("sources/"+encodeURIComponent(id)+"/rescan",{method:"POST",body:{rescan:range}}),"已开始回扫，进度见下载任务");
+  };
 }
 function sourceById(id){return state.sources.find(function(x){return String(x.id)===String(id)})}
 function removeSource(id){
@@ -812,12 +829,13 @@ function removeSource(id){
 function sourceFormHtml(s){
   s=s||{types:["video","image"],maxFileMB:0,rescan:"new"};
   var ty=function(v){return "<label class='chk'><input type='checkbox' class='src-type' value='"+v+"'"+((s.types||[]).indexOf(v)>=0?" checked":"")+">"+TYPE_LABEL[v]+"</label>"};
-  return (s.id?"":"<div class='field'><label>频道 / 群链接</label><input type='text' id='srcLink' placeholder='https://t.me/频道名 或 @频道名 或邀请链接'><div class='hint'>也可以把消息转发给 Bot 自动识别来源</div></div>")+
+  var saved=s.kind_code==="saved";
+  return (saved?"<div class='field'><div class='hint'>仅保存账号 "+esc(s.chat_id)+" 发送或转发到「我的收藏」的媒体。其他私聊不会被监听。</div></div>":s.id?"":"<div class='field'><label>频道 / 群链接</label><input type='text' id='srcLink' placeholder='https://t.me/频道名 或 @频道名 或邀请链接'><div class='hint'>也可以把消息转发给 Bot 自动识别来源</div></div>")+
    "<div class='field'><label>保存目录（按来源）</label><div style='display:flex;gap:8px'><input type='text' id='srcDir' style='flex:1' value='"+esc(s.saveDir||"")+"' placeholder='留空使用默认保存目录 / 来源名'>"+
    "<button class='btn' onclick=\"pickDir('srcDir')\">从 NAS 选择</button></div><div class='hint'>填写相对路径或选择默认保存目录下的子目录，留空使用默认分组规则</div></div>"+
-   "<div class='field'><label class='chk'><input type='checkbox' id='srcDisc'"+(s.listenDiscussion===false?"":" checked")+"> 同时监听评论区 / 讨论群</label><div class='hint'>频道绑定的讨论群（评论区）里的图片视频也下载，归到该来源目录"+(s.discussionTitle?"（已识别讨论群："+esc(s.discussionTitle)+"）":"")+"</div></div>"+
-   "<div class='field'><label>下载类型过滤</label><div>"+ty("video")+ty("image")+ty("audio")+ty("file")+"</div></div>"+
-   "<div class='grid2'><div class='field'><label>单文件大小上限（MB，0=不限）</label><input type='number' id='srcMax' min='0' value='"+(s.maxFileMB||0)+"'><div class='hint'>超过上限跳过并在历史里记录</div></div>"+
+   (saved?"":"<div class='field'><label class='chk'><input type='checkbox' id='srcDisc'"+(s.listenDiscussion===false?"":" checked")+"> 同时监听评论区 / 讨论群</label><div class='hint'>频道绑定的讨论群（评论区）里的图片视频也下载，归到该来源目录"+(s.discussionTitle?"（已识别讨论群："+esc(s.discussionTitle)+"）":"")+"</div></div>")+
+   "<div class='field'><label>下载类型过滤</label><div style='display:flex;flex-wrap:wrap;gap:6px'>"+ty("video")+ty("image")+ty("audio")+ty("file")+"</div><div class='hint'>不勾选时沿用全局类型设置</div></div>"+
+   "<div class='grid2'><div class='field'><label>单文件大小上限（MB，0=沿用全局）</label><input type='number' id='srcMax' min='0' value='"+(s.maxFileMB||0)+"'><div class='hint'>超过上限跳过并在历史里记录</div></div>"+
    (s.id?"<div class='field'><label>历史回扫</label><div class='hint'>保存后可在该来源的操作栏点击「回扫」。</div></div>":
    "<div class='field'><label>添加后回扫</label><select id='srcRescan'>"+
      "<option value='new'"+(s.rescan==="new"?" selected":"")+">只下新消息</option>"+
@@ -828,16 +846,28 @@ function sourceFormHtml(s){
 function readSourceForm(){
   return {saveDir:$("#srcDir").value.trim(),
     types:$$(".src-type").filter(function(c){return c.checked}).map(function(c){return c.value}),
-    maxFileMB:+$("#srcMax").value||0,rescan:$("#srcRescan")?$("#srcRescan").value:"new",listenDiscussion:$("#srcDisc")? $("#srcDisc").checked:true};
+    maxFileMB:+$("#srcMax").value||0,rescan:$("#srcRescan")?$("#srcRescan").value:"new",listenDiscussion:!!($("#srcDisc")&&$("#srcDisc").checked)};
 }
-function addSource(){
-  showModal("<h3>添加来源频道</h3>"+sourceFormHtml(null)+
+function addSource(saved){
+  var uid=state.currentUserId;
+  if(saved&&!uid){
+    confirmBox("我的收藏","请先登录 Telegram 用户账号。仅登录 Bot 无法访问「我的收藏」。","前往配置",function(){go("wizard")});
+    return;
+  }
+  var form=saved?{kind_code:"saved",chat_id:uid,types:[],rescan:"new"}:null;
+  showModal("<h3>"+(saved?"添加我的收藏":"添加来源频道")+"</h3>"+sourceFormHtml(form)+
    "<div class='mfoot'><button class='btn lg' onclick='closeModal()'>取消</button><button class='btn pri lg' id='srcAddOk'>添加并监听</button></div>");
   $("#srcAddOk").onclick=function(){
-    var link=$("#srcLink").value.trim();
-    if(!link){toast("请先粘贴频道链接");return}
-    var body=readSourceForm();body.link=link;
-    act(api("sources",{method:"POST",body:body}),"已添加来源",function(){closeModal();loadSources()});
+    var body=readSourceForm(),btn=this;
+    if(saved){body.peerType="self";body.chatId=uid}
+    else{body.link=$("#srcLink").value.trim();if(!body.link){toast("请先粘贴频道链接");return}}
+    if(body.maxFileMB<0||!Number.isSafeInteger(body.maxFileMB)){toast("大小上限请填写非负整数");return}
+    btn.disabled=true;
+    api("sources",{method:"POST",body:body}).then(function(){
+      if($("#srcAddOk")===btn)closeModal();
+      toast(saved?"已开启「我的收藏」监听":"已添加来源");
+      if(state.page==="sources"){state.srcQ="";state.srcKind=saved?"saved":"all";loadSources()}
+    }).catch(function(e){btn.disabled=false;toast("添加失败："+e.message)});
   };
 }
 function editSource(id){

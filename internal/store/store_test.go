@@ -260,3 +260,29 @@ func TestDeleteAndRetryHaveOneWinner(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedSourceKeepsSettingsSeparateFromBot(t *testing.T) {
+	st := openTemp(t)
+	src := Source{ChatID: 42, PeerType: "self", Title: "ignored", AccessHash: 99, Username: "ignored",
+		Enabled: true, ListenDiscussion: true, SaveDir: "downloads", Types: []string{"photo"}, MaxFileMB: 25}
+	got, err := st.UpsertSource(src, true)
+	if err != nil || got.Kind != "saved" || got.PeerType != "self" || got.Title != "我的收藏" ||
+		got.ListenDiscussion || got.AccessHash != 0 || got.Username != "" || !got.Enabled ||
+		got.SaveDir != "downloads" || len(got.Types) != 1 || got.Types[0] != "photo" || got.MaxFileMB != 25 {
+		t.Fatalf("saved source: %+v, %v", got, err)
+	}
+	for _, peer := range []string{"self", "channel", "user"} {
+		if _, err := st.UpsertSource(Source{ChatID: 42, PeerType: peer}, true); err == nil {
+			t.Fatalf("allowed overwrite by %q", peer)
+		}
+	}
+	for i, kind := range []string{"saved", "bot"} {
+		if _, err := st.CreateTask(Task{ChatID: 42, SourceKind: kind, MessageID: i + 1, Status: StatusCompleted}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := st.ListSources()
+	if err != nil || len(all) != 1 || all[0].TotalCount != 1 {
+		t.Fatalf("Bot DM included in saved count: %+v %v", all, err)
+	}
+}

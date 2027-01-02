@@ -309,7 +309,7 @@ type EnqueueRequest struct {
 	MimeType      string
 	Size          int64
 	Origin        string // user|bot
-	SourceKind    string // bot|channel|discussion
+	SourceKind    string // bot|channel|discussion|saved
 	PeerType      string
 	AccessHash    int64
 	DocID         int64
@@ -400,6 +400,11 @@ func (e *Engine) Enqueue(req EnqueueRequest) (*store.Task, error) {
 	// Never re-enqueue a terminal task (history back-scan / reconnect
 	// loops previously recreated failed tasks endlessly).
 	if existing, err := e.st.FindLatestTaskByFile(req.ChatID, req.MessageID, req.FileKey); err == nil && existing != nil {
+		// The owner's Bot DM and Saved Messages share a user ID but use
+		// different message namespaces. Never exchange account-local references.
+		if (existing.PeerType == "self") != (task.PeerType == "self") {
+			return existing, nil
+		}
 		// Fresh sighting = fresh file_reference + locator; store them so
 		// a later retry/refresh does not reuse the expired reference.
 		upd := task

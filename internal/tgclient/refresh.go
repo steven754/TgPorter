@@ -130,6 +130,9 @@ func (m *Manager) refreshNext(ctx context.Context, task *store.Task, plan *refre
 }
 
 func (m *Manager) fetchMessageMedia(ctx context.Context, api *tg.Client, rt *refreshTarget, task *store.Task) (*MediaInfo, error) {
+	if task.PeerType == "self" && !m.ownsSavedPeer(api, task.ChatID) {
+		return nil, errSavedAccount
+	}
 	ids := []tg.InputMessageClass{&tg.InputMessageID{ID: rt.messageID}}
 	var res tg.MessagesMessagesClass
 	var err error
@@ -169,6 +172,9 @@ func (m *Manager) fetchMessageMedia(ctx context.Context, api *tg.Client, rt *ref
 // Search one targeted page and, for legacy rows, one recent page.
 // Persist the actual hit so the next expiry uses a direct lookup.
 func (m *Manager) refreshHistory(ctx context.Context, api *tg.Client, task *store.Task) error {
+	if task.PeerType == "self" && !m.ownsSavedPeer(api, task.ChatID) {
+		return errSavedAccount
+	}
 	hash := m.resolveAccessHash(ctx, api, task.PeerType, task.ChatID, task.AccessHash)
 	offsets := []int{task.MessageID + 1}
 	if task.RefreshMessageID == 0 && task.PeerType == "channel" {

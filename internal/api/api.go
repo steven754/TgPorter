@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -397,7 +398,34 @@ func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings, _ := s.St.GetSettings()
-	writeJSON(w, http.StatusOK, map[string]any{"sources": sourceViews(sources), "downloadDir": settings.DownloadDir})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sources": sourceViews(sources), "downloadDir": settings.DownloadDir,
+		"currentUserId": s.Manager.CurrentUserID(),
+	})
+}
+
+// The ID in the form is an account-switch guard, never an arbitrary
+// destination for InputPeerSelf. Ignore stale OwnerUserID in settings.
+func (s *Server) checkSavedAccount(chatID int64) error {
+	id := s.Manager.CurrentUserID()
+	if id <= 0 {
+		return errors.New("请先登录 Telegram 用户账号，Bot 无法读取「我的收藏」")
+	}
+	if id != chatID {
+		return errors.New("账号已切换，请刷新来源列表后再操作「我的收藏」")
+	}
+	return nil
+}
+
+func scanLimit(rescan string) int {
+	if rescan == "all" {
+		return math.MaxInt // ScanSource stops on the last page. Zero means startup policy.
+	}
+	n, err := strconv.Atoi(rescan)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // syncPreview lists joined channels/groups vs existing sources.
@@ -546,6 +574,7 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 	link, _ := rawString(m, "link", "url", "username")
 	join, _ := rawBool(m, "join")
 	chatID, _ := rawInt64(m, "chat_id", "chatId")
+	peerType, _ := rawString(m, "peer_type", "peerType")
 	saveDir, hasSaveDir := rawString(m, "save_dir", "saveDir")
 	saveDir, err = s.sourceDir(saveDir)
 	if err != nil {
@@ -557,18 +586,18 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 	maxFileMB, hasMax := rawInt64(m, "max_file_mb", "maxFileMB")
 	rescan, _ := rawString(m, "rescan")
 	scanFlag, _ := rawBool(m, "scan")
-	scanLimit := 0
-	scan := scanFlag
-	switch rescan {
-	case "500":
-		scan, scanLimit = true, 500
-	case "all":
-		scan, scanLimit = true, 0
-	case "new", "":
-	default:
-		if n, err := strconv.Atoi(rescan); err == nil && n > 0 {
-			scan, scanLimit = true, n
+	limit := scanLimit(rescan)
+	scan := scanFlag || limit > 0
+	if peerType == "self" {
+		if link != "" || join {
+			writeErr(w, http.StatusBadRequest, errors.New("添加我的收藏无需填写链接或加入频道"))
+			return
 		}
+		if err := s.checkSavedAccount(chatID); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		hasListen = false
 	}
 	var src *store.Source
 	if strings.TrimSpace(link) != "" {
@@ -582,7 +611,6 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 		if v, ok := rawBool(m, "enabled"); ok {
 			enabled = v
 		}
-		peerType, _ := rawString(m, "peer_type", "peerType")
 		if peerType == "" {
 			peerType = "channel"
 		}
@@ -595,6 +623,10 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 			SaveDir: saveDir, Types: beTypes(typesFE), MaxFileMB: maxFileMB,
 		}, true)
 		if err != nil {
+			if errors.Is(err, store.ErrSavedSourceConflict) {
+				writeErr(w, http.StatusConflict, err)
+				return
+			}
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -632,7 +664,7 @@ func (s *Server) createSource(w http.ResponseWriter, r *http.Request) {
 			} else {
 				s.Logf("info", "system", "来源 %s 回扫完成：检查 %d 条，新建任务 %d 个", src.Title, checked, queued)
 			}
-		}(*src, scanLimit)
+		}(*src, limit)
 	}
 	var view any
 	if src != nil {
@@ -659,6 +691,12 @@ func (s *Server) updateSource(w http.ResponseWriter, r *http.Request) {
 	}
 	merged := *existing
 	if v, ok := rawBool(m, "enabled"); ok {
+		if v && existing.PeerType == "self" {
+			if err := s.checkSavedAccount(existing.ChatID); err != nil {
+				writeErr(w, http.StatusConflict, err)
+				return
+			}
+		}
 		merged.Enabled = v
 	}
 	if v, ok := rawString(m, "save_dir", "saveDir"); ok {
@@ -712,6 +750,12 @@ func (s *Server) toggleSource(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
+	if enabled && existing.PeerType == "self" {
+		if err := s.checkSavedAccount(existing.ChatID); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+	}
 	existing.Enabled = enabled
 	updated, err := s.St.UpdateSource(id, *existing)
 	if err != nil {
@@ -750,16 +794,20 @@ func (s *Server) scanSource(w http.ResponseWriter, r *http.Request) {
 		Rescan string `json:"rescan"`
 	}
 	_ = decodeJSON(r, &req)
-	if req.Limit == 0 {
-		switch req.Rescan {
-		case "500":
+	if req.Limit <= 0 {
+		req.Limit = scanLimit(req.Rescan)
+	}
+	if src.PeerType == "self" {
+		if err := s.checkSavedAccount(src.ChatID); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		if !src.Enabled {
+			writeErr(w, http.StatusConflict, errors.New("请先启用「我的收藏」监听"))
+			return
+		}
+		if req.Limit == 0 {
 			req.Limit = 500
-		case "all":
-			req.Limit = 0
-		default:
-			if n, err := strconv.Atoi(req.Rescan); err == nil {
-				req.Limit = n
-			}
 		}
 	}
 	// Async: back-scans can take a while; progress shows via tasks/SSE.

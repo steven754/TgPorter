@@ -120,8 +120,8 @@ func (s *Settings) Normalize() {
 type Source struct {
 	ID                   int64    `json:"id"`
 	ChatID               int64    `json:"chat_id"`
-	PeerType             string   `json:"peer_type"`      // channel|chat|user
-	Kind                 string   `json:"kind,omitempty"` // channel|supergroup|group|discussion|"" unknown (legacy)
+	PeerType             string   `json:"peer_type"`      // channel|chat|user|self
+	Kind                 string   `json:"kind,omitempty"` // channel|supergroup|group|discussion|saved|"" unknown (legacy)
 	AccessHash           int64    `json:"access_hash"`
 	Username             string   `json:"username"`
 	Title                string   `json:"title"`
@@ -170,7 +170,7 @@ type Task struct {
 	Error         string `json:"error,omitempty"`
 	Attempts      int    `json:"attempts"`
 	Origin        string `json:"origin"`      // user|bot
-	SourceKind    string `json:"source_kind"` // bot|channel|discussion
+	SourceKind    string `json:"source_kind"` // bot|channel|discussion|saved
 	PeerType      string `json:"peer_type"`
 	AccessHash    int64  `json:"-"`
 	DocID         int64  `json:"-"`
@@ -559,8 +559,10 @@ func (s *Store) ListSources() ([]Source, error) {
 	// Fill counts.
 	dayStart := time.Now().Truncate(24 * time.Hour).Unix()
 	for i := range out {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE chat_id=? AND status='completed'`, out[i].ChatID).Scan(&out[i].TotalCount)
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE chat_id=? AND status='completed' AND finished_at>=?`, out[i].ChatID, dayStart).Scan(&out[i].TodayCount)
+		// A Bot DM from the owner uses the same numeric chat ID as Saved Messages.
+		_ = s.db.QueryRow(`SELECT COUNT(*), COUNT(CASE WHEN finished_at>=? THEN 1 END)
+			FROM tasks WHERE chat_id=? AND status='completed' AND (? != 'self' OR source_kind='saved')`,
+			dayStart, out[i].ChatID, out[i].PeerType).Scan(&out[i].TotalCount, &out[i].TodayCount)
 	}
 	return out, rows.Err()
 }
@@ -619,14 +621,36 @@ func (s *Store) SetDiscussion(sourceID, chatID, accessHash int64, title string) 
 		chatID, accessHash, title, now(), sourceID)
 }
 
+var ErrSavedSourceConflict = errors.New("该账号已有来源，请在来源列表中管理")
+
 // UpsertSource inserts or updates by chat_id, preserving user settings
 // (enabled/save_dir/types/max) on update unless overwrite is true.
 func (s *Store) UpsertSource(src Source, overwrite bool) (*Source, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A username lookup or manual import must never replace a self source
+	// or silently convert an existing private peer into an opt-in.
+	if src.ChatID > 0 {
+		existing, err := s.GetSourceByChat(src.ChatID)
+		if err != nil {
+			return nil, err
+		}
+		if existing != nil && (src.PeerType == "self" || existing.PeerType == "self") {
+			return nil, ErrSavedSourceConflict
+		}
+	}
 	types, _ := json.Marshal(src.Types)
 	t := now()
-	if overwrite {
+	if src.PeerType == "self" {
+		if src.ChatID <= 0 {
+			return nil, errors.New("我的收藏需要有效的用户账号")
+		}
+		_, err := s.db.Exec(`INSERT INTO sources(chat_id,peer_type,kind,title,enabled,save_dir,types,max_file_mb,created_at,updated_at,listen_discussion)
+			VALUES(?,'self','saved','我的收藏',?,?,?,?,?,?,0)`, src.ChatID, boolInt(src.Enabled), src.SaveDir, string(types), src.MaxFileMB, t, t)
+		if err != nil {
+			return nil, err
+		}
+	} else if overwrite {
 		_, err := s.db.Exec(`INSERT INTO sources(chat_id,peer_type,access_hash,username,title,enabled,save_dir,types,max_file_mb,created_at,updated_at,kind)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(chat_id) DO UPDATE SET peer_type=excluded.peer_type, access_hash=excluded.access_hash,
@@ -659,6 +683,10 @@ func (s *Store) UpsertSource(src Source, overwrite bool) (*Source, error) {
 func (s *Store) UpdateSource(id int64, patch Source) (*Source, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if patch.PeerType == "self" {
+		patch.ListenDiscussion = false
+		patch.Title = "我的收藏"
+	}
 	types, _ := json.Marshal(patch.Types)
 	_, err := s.db.Exec(`UPDATE sources SET enabled=?, save_dir=?, types=?, max_file_mb=?, listen_discussion=?, title=CASE WHEN ?!='' THEN ? ELSE title END, updated_at=? WHERE id=?`,
 		boolInt(patch.Enabled), patch.SaveDir, string(types), patch.MaxFileMB, boolInt(patch.ListenDiscussion), patch.Title, patch.Title, now(), id)
@@ -757,7 +785,7 @@ func (s *Store) FindActiveTask(chatID int64, messageID int, fileKey string) (*Ta
 }
 
 type TaskFilter struct {
-	SourceKind string // bot|channel|discussion|""
+	SourceKind string // bot|channel|discussion|saved|""
 	Status     string // exact status, or "active" (queued+downloading+paused), "history" (completed+failed+canceled+skipped), "" = all
 	Query      string
 	ChatID     int64

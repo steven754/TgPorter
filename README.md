@@ -13,7 +13,7 @@ Go 单二进制，MTProto 用 [gotd/td](https://github.com/gotd/td) v0.120.0
 ## 安装（飞牛 fnOS）
 
 1. 在飞牛应用中心安装「TG搬运工」（或手动安装签名 FPK：
-   `dist/TgPorter-0.1.0-x86-signed.fpk` / `-arm-signed.fpk`，
+   `dist/TgPorter-0.1.34-x86-signed.fpk` / `-arm-signed.fpk`，
    构建方法见 `packaging/fnos/build.sh`）。
 2. 在应用设置里**授权下载保存目录**（及迁移旧目录，如需），授权后
    **重启应用**使授权生效（`TRIM_DATA_ACCESSIBLE_PATHS` 启动时注入）。
@@ -21,7 +21,7 @@ Go 单二进制，MTProto 用 [gotd/td](https://github.com/gotd/td) v0.120.0
    ① my.telegram.org 申请 API_ID/API_HASH ② @BotFather 创建 Bot 拿
    Token ③ 手机号+验证码登录、选保存目录（代理可选填并测连通）。
    已有旧 tg-saver 容器时，可在向导顶部一键迁移（先停旧容器）。
-4. 去「来源频道」添加要监听的频道/群，或把消息转发给你的 Bot。
+4. 去「来源频道」添加频道、群组或「我的收藏」，也可以把消息转发给你的 Bot。
 
 卸载时可选择保留数据（默认）或删除全部应用数据；已下载到授权目录的
 媒体文件不会被卸载删除。
@@ -39,7 +39,7 @@ internal/engine             下载队列：并发 1-32 运行时可调、.part �
 internal/tgclient           gotd 双客户端：
                             - Bot 客户端：token 登录、收转发/指令、白名单校验
                             - 用户客户端：手机号+验证码(+2FA)登录、监听来源
-                              频道/群新消息建任务、启动历史回扫(RESUME_SCAN_LIMIT)
+                              频道/群/我的收藏新消息建任务、启动历史回扫(RESUME_SCAN_LIMIT)
                             - 分片取数 upload.getFile、FILE_REFERENCE_EXPIRED
                               自动刷新、FLOOD_WAIT 退避、代理 dialer
 internal/notify             通知中心 + 外部渠道：企业微信/钉钉/飞书/Webhook/
@@ -85,6 +85,20 @@ internal/web                嵌入式前端单页（相对路径 api/... 调用�
   Telethon 标记 ID（频道 `-100<id>`、群 `-<id>`、用户 `<id>`），与旧
   `downloaded.json` 兼容；无文件键的旧记录以 `file_key='*'` 导入，
   匹配该消息任意文件。
+
+### 监听「我的收藏」
+
+从 0.1.34 起，登录 Telegram 用户账号后，打开「来源频道」→「＋ 我的收藏」，
+确认账号、保存目录和下载类型，点「添加并监听」。默认只接收新消息。
+手机或电脑上直接发到收藏、从频道或群组转发到收藏的媒体，都按「我的收藏」
+归档。此功能默认关闭，「同步我的频道」和自动添加来源都不会开启它。
+
+- 要下载以前的收藏，点来源行的「回扫」，可选最近 100 条、500 条或全部历史。
+  启动时补扫沿用全局回扫条数，默认 0。类型、大小限制和去重规则同其他来源。
+- 收藏绑定到添加时的用户账号。切换账号后，原账号的收藏会暂停，新账号需要
+  单独添加。多个账号如需分目录保存，请分别指定子目录。
+- 仅登录 Bot 无法访问个人收藏。开启此功能不会监听其他私聊，也不会将转发
+  消息的原频道添加为监听来源。停用或移除来源不会删除已下载的文件。
 
 ### 频道设置和下载记录
 
@@ -166,11 +180,11 @@ internal/web                嵌入式前端单页（相对路径 api/... 调用�
 | POST | `/api/tasks/{id}/pause\|resume\|cancel\|retry\|prioritize` | 任务操作 |
 | DELETE | `/api/tasks/{id}?remove_part=1` | 原有单任务接口，可选删除 `.part`。界面删除历史记录使用上面的批量接口 |
 | POST | `/api/tasks/pause-all` / `resume-all` | 批量暂停/继续 |
-| GET | `/api/sources` | 来源列表（含今日/累计完成数） |
-| POST | `/api/sources` | 添加来源：`{link, join, scan}` 或手动 `{chat_id,...}` |
+| GET | `/api/sources` | 来源列表（含今日/累计完成数），`currentUserId` 为当前用户 ID，未登录时为 0 |
+| POST | `/api/sources` | 用 `{link, join, scan}` 或 `{chat_id,...}` 添加来源。添加「我的收藏」时传 `{"peerType":"self","chatId":123,"rescan":"new"}`，将 123 换成上一步的 `currentUserId` |
 | PUT/PATCH | `/api/sources/{id}` | 改启停/保存目录/类型/大小上限 |
 | POST | `/api/sources/{id}/toggle` | 启停开关 |
-| POST | `/api/sources/{id}/scan` | 历史回扫 `{limit}`（异步，202） |
+| POST | `/api/sources/{id}/scan` | 历史回扫 `{"limit":500}` 或 `{"rescan":"all"}`（异步，202） |
 | DELETE | `/api/sources/{id}` | 删除来源 |
 | GET | `/api/library?path=` | 媒体库浏览（来源→类型，隐藏 .part/.trash） |
 | GET | `/api/library/file?path=` | 预览/播放文件（Range，路径穿越+软链防护） |

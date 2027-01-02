@@ -32,10 +32,23 @@ func (m *Manager) Fetch(ctx context.Context, task *store.Task, offset int64, lim
 
 // The caller releases the lease after classifying the RPC result.
 func (m *Manager) pooledPart(ctx context.Context, task *store.Task, offset int64, limit int) (*downloadPool, []byte, error) {
+	if task.PeerType == "self" {
+		uid := m.CurrentUserID()
+		if uid == 0 {
+			return nil, nil, engine.ErrSourceNotReady
+		}
+		if task.Origin != "user" || uid != task.ChatID {
+			return nil, nil, errSavedAccount
+		}
+	}
 	started := time.Now()
 	p, err := m.acquirePool(ctx, task.Origin, task.DCID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if task.PeerType == "self" && p.userID != task.ChatID {
+		m.releasePool(p, false, false)
+		return nil, nil, errSavedAccount
 	}
 	acquired := time.Now()
 	data, err := m.fetchPart(ctx, tg.NewClient(p.inv), task, offset, limit)
@@ -90,6 +103,9 @@ func (m *Manager) fetchAt(ctx context.Context, task *store.Task, offset int64, l
 			api := m.apiFor(task.Origin)
 			if api == nil {
 				return nil, engine.ErrSourceNotReady
+			}
+			if task.PeerType == "self" && !m.ownsSavedPeer(api, task.ChatID) {
+				return nil, errSavedAccount
 			}
 			data, err = m.fetchPart(ctx, api, task, offset, limit)
 			if _, _, again := parseMigrate(err); again || isAuthKeyUnregistered(err) {
